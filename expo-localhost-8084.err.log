@@ -1,0 +1,28 @@
+The following packages should be updated for best compatibility with the installed expo version:
+  @react-native-async-storage/async-storage@2.2.0 - expected version: 2.1.2
+  expo-notifications@55.0.20 - expected version: ~0.31.5
+  react-native@0.79.2 - expected version: 0.79.6
+  react-native-safe-area-context@5.7.0 - expected version: 5.4.0
+  react-native-screens@4.24.0 - expected version: ~4.11.1
+Your project may not work correctly until you install the expected versions of the packages.
+C:\Users\Esteban\OneDrive\Desktop\QChanga\node_modules\@expo\cli\build\src\utils\errors.js:130
+    throw error;
+    ^
+
+Error: ENOENT: no such file or directory, watch 'C:\Users\Esteban\OneDrive\Desktop\QChanga\node_modules\@expo\.cli-Smj6k5Sx\build'
+    at FSWatcher.<computed> (node:internal/fs/watchers:316:19)
+    at Object.watch (node:fs:2537:36)
+    at FallbackWatcher._watchdir (C:\Users\Esteban\OneDrive\Desktop\QChanga\node_modules\metro-file-map\src\watchers\FallbackWatcher.js:88:24)
+    at C:\Users\Esteban\OneDrive\Desktop\QChanga\node_modules\metro-file-map\src\watchers\FallbackWatcher.js:185:22
+    at Walker.<anonymous> (C:\Users\Esteban\OneDrive\Desktop\QChanga\node_modules\metro-file-map\src\watchers\FallbackWatcher.js:322:31)
+    at Walker.emit (node:events:508:28)
+    at C:\Users\Esteban\OneDrive\Desktop\QChanga\node_modules\walker\lib\walker.js:69:16
+    at FSReqCallback.oncomplete (node:fs:185:23) {
+  errno: -4058,
+  syscall: 'watch',
+  code: 'ENOENT',
+  path: 'C:\\Users\\Esteban\\OneDrive\\Desktop\\QChanga\\node_modules\\@expo\\.cli-Smj6k5Sx\\build',
+  filename: 'C:\\Users\\Esteban\\OneDrive\\Desktop\\QChanga\\node_modules\\@expo\\.cli-Smj6k5Sx\\build'
+}
+
+Node.js v24.14.1

@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "Q'CHANGA",
+    "slug": "qchanga",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "qchanga",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "plugins": [
+      "./plugins/withSumsubIosPodfile"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.qchanga.app",
+      "bitcode": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Q'CHANGA necesita usar la camara para tomar la selfie de verificacion.",
+        "NSMicrophoneUsageDescription": "Q'CHANGA necesita usar el microfono si la verificacion de identidad requiere video.",
+        "NSPhotoLibraryUsageDescription": "Q'CHANGA necesita acceder a tus fotos para subir imagenes del perfil y del DNI.",
+        "NSLocationWhenInUseUsageDescription": "QCHANGA usa tu ubicacion para mostrarte changas cercanas."
+      }
+    },
+    "android": {
+      "package": "com.qchanga.app",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    }
+  }
+}

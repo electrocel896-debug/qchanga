@@ -1,0 +1,308 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin";
+    }
+
+    function updatesOnlyReputation() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(["averageRating", "reviewsCount", "ratingsCount", "updatedAt"]);
+    }
+
+    function publicProfileKeysOnly() {
+      return request.resource.data.keys().hasOnly([
+        "id",
+        "fullName",
+        "role",
+        "profilePhotoUrl",
+        "bio",
+        "city",
+        "categories",
+        "isProfessional",
+        "averageRating",
+        "ratingsCount",
+        "reviewsCount",
+        "accountStatus",
+        "createdAt",
+        "updatedAt"
+      ]);
+    }
+
+    function publicProfileReputationKeysOnly() {
+      return request.resource.data.keys()
+        .hasOnly(["averageRating", "reviewsCount", "ratingsCount", "updatedAt"]);
+    }
+
+    function updatesOnlyPublicProfileFields() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        "id",
+        "fullName",
+        "role",
+        "profilePhotoUrl",
+        "bio",
+        "city",
+        "categories",
+        "isProfessional",
+        "averageRating",
+        "ratingsCount",
+        "reviewsCount",
+        "accountStatus",
+        "createdAt",
+        "updatedAt"
+      ]);
+    }
+
+    function ownerDoesNotChangeKycState() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        "verificationStatus",
+        "kycProvider",
+        "kycSessionId",
+        "kycStatus",
+        "kycScore",
+        "isIdentityVerified",
+        "canWork",
+        "canPostJobs",
+        "rejectionReason",
+        "reviewedAt",
+        "reviewedBy",
+        "approvedAt",
+        "verifiedAt"
+      ]);
+    }
+
+    function ownerSubmitsManualVerification(userId) {
+      return isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "dni",
+          "dniNormalized",
+          "birthDate",
+          "dniPhotoUrl",
+          "dniFrontUrl",
+          "dniBackPhotoUrl",
+          "dniBackUrl",
+          "selfieUrl",
+          "reviewConsentAccepted",
+          "reviewConsentAcceptedAt",
+          "verificationStatus",
+          "isIdentityVerified",
+          "canWork",
+          "canPostJobs",
+          "kycStatus",
+          "kycProvider",
+          "submittedAt",
+          "updatedAt"
+        ])
+        && request.resource.data.verificationStatus == "pending"
+        && request.resource.data.isIdentityVerified == false
+        && request.resource.data.canWork == false
+        && request.resource.data.canPostJobs == false
+        && request.resource.data.kycStatus == "pending"
+        && request.resource.data.kycProvider == "manual";
+    }
+
+    function ownerDeletesOwnAccount() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "accountStatus",
+          "isActive",
+          "disabled",
+          "canWork",
+          "canPostJobs",
+          "deleteReason",
+          "deleteReasonDetail",
+          "deletedAt",
+          "updatedAt"
+        ])
+        && request.resource.data.accountStatus == "deleted"
+        && request.resource.data.isActive == false
+        && request.resource.data.disabled == true
+        && request.resource.data.canWork == false
+        && request.resource.data.canPostJobs == false;
+    }
+
+    function canCreateClientJob(userId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.canHire != false
+        && get(/databases/$(database)/documents/users/$(userId)).data.blocked != true;
+    }
+
+    function isApprovedForWork(userId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.verificationStatus == "approved"
+        && get(/databases/$(database)/documents/users/$(userId)).data.isIdentityVerified == true
+        && get(/databases/$(database)/documents/users/$(userId)).data.canWork == true;
+    }
+
+    function ratingWorkerId(jobData) {
+      return jobData.selectedWorkerId != null
+        ? jobData.selectedWorkerId
+        : jobData.workerId != null
+          ? jobData.workerId
+          : jobData.assignedWorkerId != null
+            ? jobData.assignedWorkerId
+            : jobData.acceptedWorkerId != null
+              ? jobData.acceptedWorkerId
+              : jobData.activeWorkerId != null
+                ? jobData.activeWorkerId
+                : "worker" in jobData && "id" in jobData.worker
+                  ? jobData.worker.id
+                  : null;
+    }
+
+    function ratingJobIsCompleted(jobData) {
+      return jobData.status == "completed"
+        || jobData.status == "paid"
+        || jobData.completedAt != null
+        || jobData.paymentStatus == "pending"
+        || jobData.paymentStatus == "paid";
+    }
+
+    function canCreateRating() {
+      return signedIn()
+        && request.resource.data.reviewerId == request.auth.uid
+        && request.resource.data.fromUserId == request.resource.data.reviewerId
+        && request.resource.data.toUserId == request.resource.data.revieweeId
+        && request.resource.data.jobId is string
+        && exists(/databases/$(database)/documents/jobs/$(request.resource.data.jobId))
+        && ratingJobIsCompleted(get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data)
+        && (
+          (
+            get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.clientId == request.resource.data.fromUserId
+            && ratingWorkerId(get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data) == request.resource.data.toUserId
+          )
+          || (
+            ratingWorkerId(get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data) == request.resource.data.fromUserId
+            && get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.clientId == request.resource.data.toUserId
+          )
+        );
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create: if isAdmin() || isOwner(userId);
+      allow update: if isAdmin()
+        || (isOwner(userId) && ownerDoesNotChangeKycState())
+        || ownerSubmitsManualVerification(userId)
+        || (isOwner(userId) && ownerDeletesOwnAccount())
+        || (signedIn() && updatesOnlyReputation());
+      allow delete: if isAdmin();
+    }
+
+    match /publicProfiles/{userId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && ((isOwner(userId) || isAdmin()) && publicProfileKeysOnly()
+          || publicProfileReputationKeysOnly());
+      allow update: if signedIn()
+        && ((isOwner(userId) || isAdmin()) && updatesOnlyPublicProfileFields()
+          || updatesOnlyReputation());
+      allow delete: if isAdmin();
+    }
+
+    match /dniIndex/{dni} {
+      allow read: if true;
+      allow create: if signedIn()
+        && !exists(/databases/$(database)/documents/dniIndex/$(dni))
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin()
+        || (signedIn()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == request.auth.uid);
+      allow delete: if isAdmin();
+    }
+
+    match /jobs/{jobId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.clientId == request.auth.uid
+        && canCreateClientJob(request.auth.uid);
+      allow update, delete: if signedIn();
+    }
+
+    match /applications/{applicationId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.workerId == request.auth.uid
+        && isApprovedForWork(request.auth.uid);
+      allow update, delete: if signedIn();
+    }
+
+    match /notifications/{notificationId} {
+      allow read, write: if signedIn();
+    }
+
+    match /reports/{reportId} {
+      allow read, write: if signedIn();
+    }
+
+    match /ratings/{ratingId} {
+      allow read: if signedIn();
+      allow create: if canCreateRating();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /worker_verifications/{verificationId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == "pending"
+        && request.resource.data.verificationStatus == "pending"
+        && request.resource.data.reviewConsentAccepted == true
+        && request.resource.data.dni is string
+        && request.resource.data.dniFrontUrl is string
+        && request.resource.data.dniFrontUrl.matches("https://res.cloudinary.com/.*")
+        && request.resource.data.dniBackUrl is string
+        && request.resource.data.dniBackUrl.matches("https://res.cloudinary.com/.*")
+        && request.resource.data.selfieUrl is string
+        && request.resource.data.selfieUrl.matches("https://res.cloudinary.com/.*")
+        && request.resource.data.reviewedAt == null
+        && request.resource.data.reviewedBy == null
+        && request.resource.data.approvedAt == null;
+      allow update: if isAdmin()
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "status",
+          "verificationStatus",
+          "rejectionReason",
+          "reviewedAt",
+          "reviewedBy",
+          "approvedAt",
+          "updatedAt"
+        ])
+        && request.resource.data.status in ["approved", "rejected"]
+        && request.resource.data.verificationStatus == request.resource.data.status
+        && request.resource.data.reviewedBy == request.auth.uid
+        && (
+          request.resource.data.status == "approved"
+          || (
+            request.resource.data.status == "rejected"
+            && request.resource.data.rejectionReason is string
+            && request.resource.data.rejectionReason.size() > 0
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /chats/{chatId} {
+      allow read, write: if signedIn();
+
+      match /messages/{messageId} {
+        allow read, write: if signedIn();
+      }
+    }
+  }
+}
