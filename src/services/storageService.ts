@@ -1,6 +1,8 @@
 import { Platform } from "react-native";
 import type { ImagePickerAsset } from "expo-image-picker";
 
+import { appConfig } from "@/config/env";
+
 type UploadJobImageInput = {
   clientId: string;
   localUri: string;
@@ -14,8 +16,13 @@ type UploadProfileImageInput = {
   onProgress?: (progress: number) => void;
 };
 
-const cloudName = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
-const uploadPreset = process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
+const cloudName = appConfig.cloudinary.cloudName;
+const uploadPreset = appConfig.cloudinary.uploadPreset;
+const logStorageDebug = (...args: unknown[]) => {
+  if (appConfig.enableDebugLogs) {
+    console.log(...args);
+  }
+};
 
 const getFileExtension = (localUri?: string | null, fileName?: string | null) =>
   (fileName || localUri || "").split(".").pop()?.split("?")[0]?.toLowerCase() || "jpg";
@@ -35,11 +42,14 @@ const getMimeType = (extension: string) => {
 };
 
 const buildCloudinaryAssetFile = (asset: ImagePickerAsset, name: string, contentType: string) => {
-  console.log("image:asset", asset);
-  console.log("image:uri", asset.uri);
+  logStorageDebug("image:asset", {
+    hasUri: Boolean(asset.uri),
+    fileName: asset.fileName ?? null,
+    mimeType: asset.mimeType ?? null,
+  });
 
   if (Platform.OS === "web" && asset.file) {
-    console.log("upload:web:file", {
+    logStorageDebug("upload:web:file", {
       name: asset.file.name,
       size: asset.file.size,
       type: asset.file.type,
@@ -104,10 +114,12 @@ export const storageService = {
   },
 
   async uploadProfileImage({ userId, asset, kind, onProgress }: UploadProfileImageInput) {
-    console.log("cloudName", cloudName);
-    console.log("uploadPreset", uploadPreset ? "presente" : "faltante");
-    console.log("kind", kind);
-    console.log("uri", asset.uri);
+    logStorageDebug("cloudinary upload config", {
+      hasCloudName: Boolean(cloudName),
+      hasUploadPreset: Boolean(uploadPreset),
+      kind,
+      hasUri: Boolean(asset.uri),
+    });
 
     if (!cloudName || !uploadPreset) {
       throw new Error("Faltan las variables publicas de Cloudinary.");
@@ -130,23 +142,28 @@ export const storageService = {
       body: formData,
     });
 
-    console.log("status HTTP", response.status);
+    logStorageDebug("cloudinary upload status", response.status);
 
     const result = await response.json();
 
     if (!response.ok) {
-      console.error("respuesta de Cloudinary si falla", result);
+      logStorageDebug("cloudinary upload failed", {
+        status: response.status,
+        hasErrorMessage: typeof result?.error?.message === "string",
+      });
       const message =
         typeof result?.error?.message === "string" ? result.error.message : "No se pudo subir la imagen.";
       throw new Error(message);
     }
 
     if (typeof result?.secure_url !== "string") {
-      console.error("respuesta de Cloudinary si falla", result);
+      logStorageDebug("cloudinary upload invalid response", {
+        status: response.status,
+      });
       throw new Error("Cloudinary no devolvio una URL valida.");
     }
 
-    console.log("upload:success", result.secure_url);
+    logStorageDebug("upload:success", { kind });
     onProgress?.(100);
 
     return result.secure_url;

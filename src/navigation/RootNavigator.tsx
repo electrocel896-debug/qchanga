@@ -46,7 +46,7 @@ export const RootNavigator = () => {
     );
   }
 
-  if (profile.termsAccepted !== true) {
+  if (profile.termsAccepted !== true || profile.privacyAccepted !== true) {
     return <TermsScreen />;
   }
 

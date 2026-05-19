@@ -1,38 +1,66 @@
 {
   "expo": {
-    "name": "Q'CHANGA",
+    "name": "Q\u00b4CHANGA DEBUG REAL",
     "slug": "qchanga",
-    "version": "1.0.0",
+    "version": "1.0.1-kycdebug",
     "orientation": "portrait",
     "scheme": "qchanga",
     "userInterfaceStyle": "light",
+    "icon": "./assets/logo-primary.png",
+    "splash": {
+      "image": "./assets/splash-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#4B22D4"
+    },
     "assetBundlePatterns": [
       "**/*"
     ],
     "plugins": [
-      "./plugins/withSumsubIosPodfile"
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Q\u00b4CHANGA usa tu ubicacion para publicar changas y mostrarte changas cercanas."
+        }
+      ],
+      "./plugins/withSumsubIosPodfile",
+      "./plugins/withSumsubAndroidGradle"
     ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.qchanga.app",
       "bitcode": false,
       "infoPlist": {
-        "NSCameraUsageDescription": "Q'CHANGA necesita usar la camara para tomar la selfie de verificacion.",
-        "NSMicrophoneUsageDescription": "Q'CHANGA necesita usar el microfono si la verificacion de identidad requiere video.",
-        "NSPhotoLibraryUsageDescription": "Q'CHANGA necesita acceder a tus fotos para subir imagenes del perfil y del DNI.",
-        "NSLocationWhenInUseUsageDescription": "QCHANGA usa tu ubicacion para mostrarte changas cercanas."
+        "NSCameraUsageDescription": "Q\u00b4CHANGA necesita usar la camara para tomar la selfie de verificacion.",
+        "NSMicrophoneUsageDescription": "Q\u00b4CHANGA necesita usar el microfono si la verificacion de identidad requiere video.",
+        "NSPhotoLibraryUsageDescription": "Q\u00b4CHANGA necesita acceder a tus fotos para subir imagenes del perfil y del DNI.",
+        "NSLocationWhenInUseUsageDescription": "Q\u00b4CHANGA usa tu ubicacion para publicar changas y mostrarte changas cercanas.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.qchanga.app",
+      "package": "com.qchanga.debug",
+      "versionCode": 6,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon-adaptive.png",
+        "backgroundColor": "#4B22D4"
+      },
       "permissions": [
+        "INTERNET",
+        "CAMERA",
+        "RECORD_AUDIO",
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION"
       ]
     },
     "web": {
       "bundler": "metro",
-      "output": "single"
+      "output": "single",
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "2e5c645d-cbd7-47b5-ae5a-36aa460ff5b7"
+      }
     }
   }
 }

@@ -3,6 +3,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 
+import { ProfileAvatar } from "@/components/common/ProfileAvatar";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -19,7 +20,8 @@ import { spacing } from "@/theme/spacing";
 import { secondaryItalic } from "@/theme/typography";
 import { Job, JobApplication, Review, UserProfile } from "@/types/entities";
 import { ClientStackScreenProps } from "@/types/navigation";
-import { getInitials } from "@/utils/getInitials";
+import { hasVerifiedIdentityPhoto } from "@/utils/profileAvatar";
+import { getFulfillmentRateLabel, getWorkerStatsFromProfile } from "@/utils/workerStats";
 
 type Props = ClientStackScreenProps<"ViewApplicants">;
 
@@ -217,15 +219,18 @@ export const ViewApplicantsScreen = ({ route, navigation }: Props) => {
     const canSelect = !jobBlocksSelection && application.status === "pending";
     const workerName = workerProfile?.fullName || "Changero";
     const workerBio = workerProfile?.bio?.trim() || "Sin descripcion cargada";
+    const verifiedPhoto = hasVerifiedIdentityPhoto(workerProfile);
+    const workerStats = getWorkerStatsFromProfile(workerProfile);
+    const publicRatingLabel =
+      averageRating !== null && reviewsCount > 0 ? `${averageRating.toFixed(1)} / 5` : "Sin calificar";
 
     return (
       <Card key={application.id} style={styles.applicantCard}>
         <View style={styles.workerHeader}>
-          <View style={styles.avatarCircle}>
-            <Text style={styles.avatarText}>{getInitials(workerProfile?.fullName || workerName)}</Text>
-          </View>
+          <ProfileAvatar profile={workerProfile} name={workerName} size={Platform.OS === "web" ? 52 : 48} />
           <View style={styles.workerInfo}>
             <Text style={styles.workerLabel}>{workerName}</Text>
+            {verifiedPhoto ? <Text style={styles.verifiedPhotoLabel}>Foto verificada por identidad</Text> : null}
             <View style={styles.reputationRow}>
               <View style={styles.starsRow}>
                 {["1", "2", "3", "4", "5"].map((item, index) => {
@@ -251,6 +256,12 @@ export const ViewApplicantsScreen = ({ route, navigation }: Props) => {
         <View style={styles.publicDetails}>
           <Text style={styles.detailLabel}>Experiencia</Text>
           <Text style={styles.message}>{workerBio}</Text>
+        </View>
+
+        <View style={styles.workerStatsGrid}>
+          <WorkerStatCard label="Calificación" value={publicRatingLabel} />
+          <WorkerStatCard label="Completadas" value={String(workerStats.completedJobsCount)} />
+          <WorkerStatCard label="Cumplimiento" value={getFulfillmentRateLabel(workerStats.fulfillmentRate)} />
         </View>
 
         {reviewSummary?.reviews.length ? (
@@ -347,6 +358,13 @@ export const ViewApplicantsScreen = ({ route, navigation }: Props) => {
     </Screen>
   );
 };
+
+const WorkerStatCard = ({ label, value }: { label: string; value: string }) => (
+  <View style={styles.workerStatCard}>
+    <Text style={styles.workerStatLabel}>{label}</Text>
+    <Text style={styles.workerStatValue} numberOfLines={2}>{value}</Text>
+  </View>
+);
 
 const styles = StyleSheet.create({
   applicantsHero: {
@@ -449,6 +467,12 @@ const styles = StyleSheet.create({
     fontSize: Platform.OS === "web" ? 18 : 17,
     lineHeight: Platform.OS === "web" ? 22 : 21,
   },
+  verifiedPhotoLabel: {
+    color: colors.primaryBlue,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "800",
+  },
   workerSignal: {
     width: 38,
     height: 38,
@@ -472,6 +496,34 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(234,242,255,0.68)",
     borderWidth: 1,
     borderColor: "rgba(10,46,107,0.08)",
+  },
+  workerStatsGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  workerStatCard: {
+    flex: 1,
+    minWidth: Platform.OS === "web" ? 132 : 118,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    gap: 3,
+    backgroundColor: "rgba(248,250,255,0.88)",
+    borderWidth: 1,
+    borderColor: "rgba(10,46,107,0.08)",
+  },
+  workerStatLabel: {
+    ...secondaryItalic,
+    color: colors.mutedText,
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  workerStatValue: {
+    color: colors.primary,
+    fontSize: 14,
+    lineHeight: 18,
+    fontWeight: "900",
   },
   detailLabel: {
     color: colors.mutedText,

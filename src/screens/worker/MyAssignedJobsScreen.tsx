@@ -12,38 +12,31 @@ import { PremiumDialog } from "@/components/ui/PremiumDialog";
 import { Screen } from "@/components/ui/Screen";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { getCategoryLabel } from "@/constants/categories";
-import { getJobPaymentStatusLabel, getJobStatusLabel } from "@/constants/job";
+import { getApplicationStatusLabel, getJobStatusLabel } from "@/constants/job";
 import { useAuth } from "@/hooks/useAuth";
+import { applicationService } from "@/services/applicationService";
 import { jobService } from "@/services/jobService";
+import { ratingService } from "@/services/ratingService";
 import { userService } from "@/services/userService";
 import { colors } from "@/theme/colors";
 import { cinematicHero, glassSurface, webPremiumShadow } from "@/theme/premium";
 import { spacing } from "@/theme/spacing";
-import { Job, UserProfile } from "@/types/entities";
+import { Job, JobApplication, Review, UserProfile } from "@/types/entities";
 import { WorkerStackScreenProps } from "@/types/navigation";
-
-const getPriceLabel = (job: Job) => {
-  if (job.estimatedTotal !== null) {
-    return `$${job.estimatedTotal} estimado`;
-  }
-
-  if (job.fixedPrice !== null) {
-    return `$${job.fixedPrice}`;
-  }
-
-  if (job.hourlyRate !== null) {
-    return `$${job.hourlyRate} por hora`;
-  }
-
-  return "A coordinar";
-};
+import { buildWorkerStats } from "@/utils/workerStats";
 
 const getCreatedAtLabel = (createdAt?: string | null) => {
   if (!createdAt) {
     return "Sin fecha";
   }
 
-  return new Date(createdAt).toLocaleDateString("es-AR");
+  const parsedDate = new Date(createdAt);
+
+  if (Number.isNaN(parsedDate.getTime())) {
+    return createdAt;
+  }
+
+  return parsedDate.toLocaleDateString("es-AR");
 };
 
 const getReputationLabel = (profile?: UserProfile | null) => {
@@ -56,10 +49,54 @@ const getReputationLabel = (profile?: UserProfile | null) => {
   return `${profile.averageRating.toFixed(2)} / 5 (${count} reseñas)`;
 };
 
+const isActiveWorkerJob = (job: Job) => job.status === "assigned" || job.status === "in_progress";
+
+const isWorkerHistoryJob = (job: Job) =>
+  job.status === "completed" ||
+  job.status === "cancelled" ||
+  job.paymentStatus === "paid";
+
+const isHistoricalWorkerApplication = (application: JobApplication) =>
+  ["accepted", "assigned", "in_progress", "completed", "cancelled"].includes(application.status);
+
+const canOpenApplicationJob = (application: JobApplication) =>
+  ["pending", "accepted", "assigned", "in_progress", "completed", "cancelled"].includes(application.status);
+
+const getHistoryDateLabel = (job: Job) =>
+  getCreatedAtLabel(job.paidAt ?? job.completedAt ?? job.cancelledAt ?? job.scheduledDate ?? job.createdAt);
+
+const getHistoryTimestamp = (job: Job) => {
+  const value = job.paidAt ?? job.completedAt ?? job.cancelledAt ?? job.scheduledDate ?? job.createdAt;
+  const parsed = value ? Date.parse(value) : 0;
+  return Number.isNaN(parsed) ? 0 : parsed;
+};
+
+const getWorkerHistoryStatusLabel = (job: Job) => {
+  if (job.status === "cancelled") {
+    return "Cancelada";
+  }
+
+  if (job.paymentStatus === "paid") {
+    return "Pagada";
+  }
+
+  return "Completada";
+};
+
+const getReceivedRatingLabel = (review?: Review | null) => {
+  if (!review) {
+    return "Sin calificar";
+  }
+
+  return `${review.rating.toFixed(1)} / 5`;
+};
+
 export const MyAssignedJobsScreen = () => {
   const navigation = useNavigation<WorkerStackScreenProps<"AssignedJobs">["navigation"]>();
   const { profile } = useAuth();
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [applications, setApplications] = useState<JobApplication[]>([]);
+  const [ratingsByJobId, setRatingsByJobId] = useState<Record<string, Review>>({});
   const [clientProfiles, setClientProfiles] = useState<Record<string, UserProfile | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +112,8 @@ export const MyAssignedJobsScreen = () => {
 
     if (!profile?.id) {
       setJobs([]);
+      setApplications([]);
+      setRatingsByJobId({});
       setClientProfiles({});
       setLoading(false);
       return;
@@ -83,22 +122,58 @@ export const MyAssignedJobsScreen = () => {
     try {
       setError(null);
       setSuccess(null);
-      const nextJobs = await jobService.listJobsBySelectedWorker(profile.id);
-      const profiles = await Promise.all(
-        nextJobs.map(async (job) => {
-          const clientProfile = await userService.getPublicProfile(job.clientId);
-          return [job.clientId, clientProfile] as const;
+      const [nextJobs, nextApplications, receivedRatings] = await Promise.all([
+        jobService.listJobsBySelectedWorker(profile.id),
+        applicationService.listByWorker(profile.id),
+        ratingService.listReceived(profile.id, profile.dniNormalized),
+      ]);
+      const loadedJobIds = new Set(nextJobs.map((job) => job.id));
+      const historicalApplicationJobIds = Array.from(
+        new Set(
+          nextApplications
+            .filter(isHistoricalWorkerApplication)
+            .map((application) => application.jobId)
+            .filter((jobId) => !loadedJobIds.has(jobId)),
+        ),
+      );
+      const applicationJobs = await Promise.all(
+        historicalApplicationJobIds.map(async (jobId) => {
+          try {
+            return await jobService.getJob(jobId);
+          } catch {
+            return null;
+          }
         }),
       );
+      const mergedJobs = [...nextJobs];
 
-      setJobs(nextJobs);
+      applicationJobs.forEach((job) => {
+        if (job && !loadedJobIds.has(job.id)) {
+          loadedJobIds.add(job.id);
+          mergedJobs.push(job);
+        }
+      });
+      const profiles = await Promise.all(
+        Array.from(new Set(mergedJobs.map((job) => job.clientId))).map(async (clientId) => {
+          const clientProfile = await userService.getPublicProfile(clientId);
+          return [clientId, clientProfile] as const;
+        }),
+      );
+      const workerStats = buildWorkerStats(mergedJobs, receivedRatings, profile);
+
+      setJobs(mergedJobs);
+      setApplications(nextApplications);
+      setRatingsByJobId(Object.fromEntries(receivedRatings.map((rating) => [rating.jobId, rating])));
       setClientProfiles(Object.fromEntries(profiles));
+      void userService.publishWorkerStats(profile.id, workerStats).catch((publishError) => {
+        console.warn("[QCHANGA:workerStats:publish:failed]", publishError);
+      });
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "No se pudieron cargar tus changas asignadas.");
     } finally {
       setLoading(false);
     }
-  }, [profile?.id]);
+  }, [profile]);
 
   useFocusEffect(
     useCallback(() => {
@@ -169,20 +244,26 @@ export const MyAssignedJobsScreen = () => {
     setWithdrawTarget(job);
   };
 
-  const activeJobs = jobs.filter((job) => job.status !== "completed");
-  const completedJobs = jobs.filter((job) => job.status === "completed");
+  const activeJobs = jobs.filter(isActiveWorkerJob);
+  const historyJobs = jobs.filter(isWorkerHistoryJob);
+  const latestHistoryJobs = [...historyJobs]
+    .sort((left, right) => getHistoryTimestamp(right) - getHistoryTimestamp(left))
+    .slice(0, 3);
+  const assignedJobIds = new Set(jobs.map((job) => job.id));
+  const visibleApplications = applications.filter((application) => !assignedJobIds.has(application.jobId));
 
   return (
-    <Screen title="Mis changas asignadas" subtitle="Controla tareas activas, en curso y finalizadas.">
+    <Screen title="Mis changas" subtitle="Controla tareas asignadas, en curso, finalizadas y postulaciones.">
       {loading ? <Text>Cargando changas asignadas...</Text> : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {success ? <Text style={styles.success}>{success}</Text> : null}
-      {!loading && jobs.length === 0 ? (
+      {!loading && jobs.length === 0 && visibleApplications.length === 0 ? (
         <EmptyState
-          title="Sin changas asignadas"
-          description="Cuando un solicitante te seleccione, apareceran aca tus proximas changas."
+          title="Sin changas"
+          description="Cuando te postules o un solicitante te seleccione, apareceran aca."
         />
       ) : null}
+      {activeJobs.length > 0 ? <Text style={styles.sectionTitle}>Actuales</Text> : null}
       {activeJobs.map((job) => {
         const clientProfile = clientProfiles[job.clientId];
 
@@ -193,12 +274,6 @@ export const MyAssignedJobsScreen = () => {
               <Text style={styles.description}>{job.description}</Text>
               <Text style={styles.meta}>{job.categoryLabel ?? getCategoryLabel(job.category)}</Text>
               <Text style={styles.meta}>Ubicacion: {job.city || job.address}</Text>
-              <Text style={styles.meta}>Precio: {getPriceLabel(job)}</Text>
-              {job.hourlyRate !== null && job.estimatedHours !== null ? (
-                <Text style={styles.meta}>
-                  ${job.hourlyRate}/h x {job.estimatedHours} h
-                </Text>
-              ) : null}
               <Text style={styles.meta}>Solicitante: {clientProfile?.fullName || job.clientId}</Text>
               <Text style={styles.meta}>Reputación del solicitante: {getReputationLabel(clientProfile)}</Text>
               <JobWorkTimer job={job} />
@@ -226,26 +301,53 @@ export const MyAssignedJobsScreen = () => {
           </Card>
         );
       })}
-      {completedJobs.length > 0 ? <Text style={styles.sectionTitle}>Historial</Text> : null}
-      {completedJobs.map((job) => (
-        <Pressable
-          key={job.id}
-          onPress={() => navigation.navigate("WorkerJobDetail", { jobId: job.id })}
-        >
-          <Card>
-            <View style={styles.historyHeader}>
-              <Text style={styles.title}>{job.title}</Text>
-              <StatusBadge status={getJobStatusLabel(job.status, job.paymentStatus, job)} />
-            </View>
-            <Text style={styles.meta}>Fecha: {getCreatedAtLabel(job.completedAt ?? job.createdAt)}</Text>
-            <Text style={styles.meta}>
-              Duracion: {job.workedMinutes !== null ? `${job.workedMinutes} minutos` : "Sin registrar"}
-            </Text>
-            <Text style={styles.meta}>Total final: ${job.finalTotal ?? 0}</Text>
-            <Text style={styles.meta}>Estado de pago: {getJobPaymentStatusLabel(job)}</Text>
-          </Card>
-        </Pressable>
-      ))}
+      {visibleApplications.length > 0 ? <Text style={styles.sectionTitle}>Postulaciones</Text> : null}
+      {visibleApplications.map((application) => {
+        const canOpen = canOpenApplicationJob(application);
+
+        return (
+          <Pressable
+            key={application.id}
+            onPress={canOpen ? () => navigation.navigate("WorkerJobDetail", { jobId: application.jobId }) : undefined}
+          >
+            <Card>
+              <View style={styles.historyHeader}>
+                <Text style={styles.title}>Changa: {application.jobId}</Text>
+                <StatusBadge status={getApplicationStatusLabel(application.status)} />
+              </View>
+              <Text style={styles.meta}>Estado: {getApplicationStatusLabel(application.status)}</Text>
+              <Text style={styles.meta}>Creada: {application.createdAt ?? "Sin fecha"}</Text>
+              {!canOpen ? (
+                <Text style={styles.meta}>El detalle puede no estar disponible si ya no sos participante.</Text>
+              ) : null}
+            </Card>
+          </Pressable>
+        );
+      })}
+
+      {latestHistoryJobs.length > 0 ? <Text style={styles.sectionTitle}>Historial reciente</Text> : null}
+      {latestHistoryJobs.map((job) => {
+        const clientProfile = clientProfiles[job.clientId];
+        const receivedRating = ratingsByJobId[job.id];
+
+        return (
+          <Pressable
+            key={job.id}
+            onPress={() => navigation.navigate("WorkerJobDetail", { jobId: job.id })}
+          >
+            <Card>
+              <View style={styles.historyHeader}>
+                <Text style={styles.title}>{job.title}</Text>
+                <StatusBadge status={getJobStatusLabel(job.status, job.paymentStatus, job)} />
+              </View>
+              <Text style={styles.meta}>Fecha: {getHistoryDateLabel(job)}</Text>
+              <Text style={styles.meta}>Solicitante: {clientProfile?.fullName || job.clientId}</Text>
+              <Text style={styles.meta}>Estado: {getWorkerHistoryStatusLabel(job)}</Text>
+              <Text style={styles.meta}>Calificacion recibida: {getReceivedRatingLabel(receivedRating)}</Text>
+            </Card>
+          </Pressable>
+        );
+      })}
 
       <Modal visible={stopJobTarget !== null} transparent animationType="fade" onRequestClose={closeStopJobDialog}>
         <Pressable style={styles.modalBackdrop} onPress={closeStopJobDialog}>

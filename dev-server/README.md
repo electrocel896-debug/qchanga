@@ -11,7 +11,12 @@ SUMSUB_APP_TOKEN=...
 SUMSUB_SECRET_KEY=...
 SUMSUB_LEVEL_NAME=QCHANGA-DNI-SELFIE
 SUMSUB_BASE_URL=https://api.sumsub.com
+FIREBASE_SERVICE_ACCOUNT_JSON=...
+# o
+FIREBASE_SERVICE_ACCOUNT_PATH=C:\ruta\local\firebase-service-account.json
 ```
+
+No commitear service accounts. Si una clave Firebase Admin ya estuvo versionada, revocarla/rotarla en Google Cloud IAM antes de usar el proyecto en producción.
 
 ## Iniciar backend local
 

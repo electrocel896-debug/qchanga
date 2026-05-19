@@ -1,32 +1,101 @@
 import crypto from "crypto";
+import fs from "fs";
 import path from "path";
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
-import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
+import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 
+dotenv.config({ path: path.resolve(process.cwd(), "../.env") });
+dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 dotenv.config({ path: path.resolve(process.cwd(), "dev-server/.env") });
 dotenv.config({ path: path.resolve(process.cwd(), "functions/.env") });
-dotenv.config();
 
-const port = Number(process.env.SUMSUB_DEV_SERVER_PORT ?? 5055);
+const port = Number(process.env.PORT ?? process.env.SUMSUB_DEV_SERVER_PORT ?? 5055);
 const skipFirebaseAdminAuth = process.env.DEV_SKIP_FIREBASE_ADMIN_AUTH === "true";
+const autoApproveSumsubSandbox =
+  process.env.NODE_ENV !== "production" && process.env.AUTO_APPROVE_SUMSUB_SANDBOX === "true";
+const projectId = process.env.FIREBASE_PROJECT_ID ?? process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ?? "qchanga-fbc0b";
 
-if (!skipFirebaseAdminAuth && !getApps().length) {
+const resolveFirebaseServiceAccount = () => {
+  const serviceAccountJson =
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? process.env.FIREBASE_ADMIN_SERVICE_ACCOUNT_JSON;
+
+  if (serviceAccountJson?.trim()) {
+    return {
+      source: "FIREBASE_SERVICE_ACCOUNT_JSON",
+      serviceAccount: JSON.parse(serviceAccountJson),
+    };
+  }
+
+  const candidatePaths = [
+    process.env.FIREBASE_SERVICE_ACCOUNT_PATH,
+    process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    path.resolve(process.cwd(), "firebase-service-account.json"),
+    path.resolve(process.cwd(), "../firebase-service-account.json"),
+  ].filter((value): value is string => Boolean(value?.trim()));
+  const serviceAccountPath = candidatePaths.find((candidatePath) => fs.existsSync(candidatePath));
+
+  if (!serviceAccountPath) {
+    return null;
+  }
+
+  return {
+    source: serviceAccountPath,
+    serviceAccount: JSON.parse(fs.readFileSync(serviceAccountPath, "utf8")),
+  };
+};
+
+let firebaseAdminInitError: string | null = null;
+let firebaseServiceAccount: ReturnType<typeof resolveFirebaseServiceAccount> = null;
+
+try {
+  firebaseServiceAccount = resolveFirebaseServiceAccount();
+} catch (error) {
+  firebaseAdminInitError = `No se pudo leer Firebase Admin service account: ${
+    error instanceof Error ? error.message : String(error)
+  }`;
+}
+
+if (!getApps().length && firebaseServiceAccount) {
   initializeApp({
-    credential: applicationDefault(),
-    projectId: "qchanga-fbc0b",
+    credential: cert(firebaseServiceAccount.serviceAccount),
+    projectId,
   });
-  console.log("[sumsub-dev] Firebase Admin initialized");
+  console.log("[sumsub-dev] Firebase Admin initialized", {
+    authMode: skipFirebaseAdminAuth ? "body-uid-dev" : "bearer-token",
+    credentialSource: firebaseServiceAccount.source,
+    projectId,
+  });
+} else if (!getApps().length) {
+  firebaseAdminInitError =
+    firebaseAdminInitError ??
+    "Faltan credenciales Firebase Admin. Configura FIREBASE_SERVICE_ACCOUNT_PATH, FIREBASE_SERVICE_ACCOUNT_JSON o deja firebase-service-account.json en el root del proyecto.";
+  console.warn("[sumsub-dev] Firebase Admin not initialized", {
+    message: firebaseAdminInitError,
+    cwd: process.cwd(),
+    checkedPaths: [
+      path.resolve(process.cwd(), "firebase-service-account.json"),
+      path.resolve(process.cwd(), "../firebase-service-account.json"),
+    ],
+  });
 }
 
 if (skipFirebaseAdminAuth) {
   console.log("[sumsub-dev] Firebase Admin auth skipped for local development");
 }
 
-const db = skipFirebaseAdminAuth ? null : getFirestore();
+const db = getApps().length ? getFirestore() : null;
+
+const requireFirestore = () => {
+  if (!db) {
+    throw new Error(firebaseAdminInitError ?? "Firebase Admin no esta inicializado para escribir en Firestore.");
+  }
+
+  return db;
+};
 
 const getSafeSumsubConfigCheck = () => ({
   hasAppToken: Boolean(process.env.SUMSUB_APP_TOKEN),
@@ -87,7 +156,7 @@ const createSumsubAccessToken = async (uid: string) => {
       method: "POST",
       path: urlPath,
       status: response.status,
-      responseBody: payload,
+      hasResponseBody: Boolean(payload),
       levelName: config.levelName,
       userId: uid,
       externalUserId: uid,
@@ -110,9 +179,728 @@ const createSumsubAccessToken = async (uid: string) => {
   return payload.token as string;
 };
 
+const requestSumsub = async <TResponse,>(method: "GET" | "POST", urlPath: string, body?: Record<string, unknown>) => {
+  const config = getSumsubConfig();
+  const bodyText = body ? JSON.stringify(body) : "";
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const signature = signSumsubRequest(config.secretKey, timestamp, method, urlPath, bodyText);
+  const response = await fetch(`${config.baseUrl}${urlPath}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "X-App-Token": config.appToken,
+      "X-App-Access-Ts": timestamp,
+      "X-App-Access-Sig": signature,
+    },
+    body: bodyText || undefined,
+  });
+  const payload = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    console.error("[sumsub-dev] Sumsub API request failed", {
+      method,
+      path: urlPath,
+      status: response.status,
+      hasResponseBody: Boolean(payload),
+    });
+    throw new Error(
+      payload && typeof payload === "object" && "description" in payload
+        ? String((payload as { description?: unknown }).description)
+        : "Sumsub rechazo la solicitud.",
+    );
+  }
+
+  return payload as TResponse;
+};
+
+const requestSumsubBinary = async (urlPath: string) => {
+  const config = getSumsubConfig();
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const signature = signSumsubRequest(config.secretKey, timestamp, "GET", urlPath);
+  console.log("[sumsub-dev] binary download attempt");
+  const response = await fetch(`${config.baseUrl}${urlPath}`, {
+    method: "GET",
+    headers: {
+      "X-App-Token": config.appToken,
+      "X-App-Access-Ts": timestamp,
+      "X-App-Access-Sig": signature,
+    },
+  });
+
+  if (!response.ok) {
+    await response.text().catch(() => "");
+    console.warn("[sumsub-dev] binary request failed", { status: response.status });
+    return null;
+  }
+
+  const blob = await response.blob();
+  console.log("[sumsub-dev] binary download succeeded", {
+    status: response.status,
+    contentType: response.headers.get("content-type") ?? null,
+    bytes: blob.size,
+  });
+
+  return {
+    blob,
+    contentType: response.headers.get("content-type") ?? "image/jpeg",
+  };
+};
+
+const uploadVerifiedSelfieToCloudinary = async (
+  uid: string,
+  input: {
+    applicantId?: string | null;
+    inspectionId?: string | null;
+    imageId?: string | null;
+    resourceType?: string | null;
+  },
+) => {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME ?? process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
+  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET ?? process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
+
+  console.log("[sumsub-dev] cloudinary config check", {
+    uid,
+    applicantId: input.applicantId ?? null,
+    hasCloudName: Boolean(cloudName),
+    hasUploadPreset: Boolean(uploadPreset),
+    inspectionId: input.inspectionId ?? null,
+    imageId: input.imageId ?? null,
+    resourceType: input.resourceType ?? null,
+  });
+
+  if (!cloudName || !uploadPreset || (!input.inspectionId && !input.applicantId) || !input.imageId) {
+    console.warn("[sumsub-dev] verified selfie upload skipped", {
+      uid,
+      applicantId: input.applicantId ?? null,
+      reason: !cloudName
+        ? "missing-cloudinary-cloud-name"
+        : !uploadPreset
+          ? "missing-cloudinary-upload-preset"
+          : !input.inspectionId && !input.applicantId
+            ? "missing-inspection-or-applicant-id"
+            : "missing-image-id",
+    });
+    return null;
+  }
+
+  const imagePaths = [
+    input.inspectionId
+      ? `/resources/inspections/${encodeURIComponent(input.inspectionId)}/resources/${encodeURIComponent(input.imageId)}`
+      : null,
+    input.applicantId
+      ? `/resources/applicants/${encodeURIComponent(input.applicantId)}/resources/${encodeURIComponent(input.imageId)}`
+      : null,
+  ].filter((value): value is string => Boolean(value));
+  let image: Awaited<ReturnType<typeof requestSumsubBinary>> = null;
+
+  for (const imagePath of imagePaths) {
+    image = await requestSumsubBinary(imagePath);
+    if (image) {
+      break;
+    }
+  }
+
+  if (!image) {
+    return null;
+  }
+
+  const formData = new FormData();
+  formData.append("file", image.blob, `${uid}-kyc-selfie.jpg`);
+  formData.append("upload_preset", uploadPreset);
+  formData.append("folder", `users/${uid}/profile/verified`);
+
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+    method: "POST",
+    body: formData,
+  });
+  const payload = await response.json().catch(() => null);
+
+  if (!response.ok || typeof payload?.secure_url !== "string") {
+    console.warn("[sumsub-dev] verified selfie cloudinary upload failed", {
+      uid,
+      applicantId: input.applicantId ?? null,
+      status: response.status,
+      hasResponseBody: Boolean(payload),
+    });
+    return null;
+  }
+
+  console.log("[sumsub-dev] verified selfie cloudinary upload succeeded", {
+    uid,
+    applicantId: input.applicantId ?? null,
+    status: response.status,
+  });
+
+  return payload.secure_url as string;
+};
+
+type SumsubApplicantResponse = {
+  id?: string;
+  externalUserId?: string;
+};
+
+type SumsubApplicantDataResponse = Record<string, unknown>;
+type SumsubRequiredIdDocsStatusResponse = Record<string, unknown>;
+type SumsubAllDocsResponse = unknown;
+type SumsubImageMetadataResponse = {
+  items?: SumsubImageResource[];
+};
+
+type SumsubImageResource = {
+  id?: string;
+  imageId?: string;
+  previewId?: string;
+  inspectionId?: string;
+  attemptId?: string;
+  source?: string;
+  type?: string;
+  name?: string;
+  fileType?: string;
+  mimeType?: string;
+  deactivated?: boolean;
+  idDocDef?: {
+    idDocType?: string;
+    country?: string;
+    idDocSubType?: string | null;
+  };
+  reviewResult?: {
+    reviewAnswer?: string;
+  };
+  [key: string]: unknown;
+};
+
+type SumsubReviewStatusResponse = {
+  reviewStatus?: string;
+  reviewResult?: {
+    reviewAnswer?: string;
+    moderationComment?: string;
+    rejectLabels?: string[];
+  };
+};
+
+const getApplicantByExternalUserId = async (uid: string) =>
+  requestSumsub<SumsubApplicantResponse>(
+    "GET",
+    `/resources/applicants/-;externalUserId=${encodeURIComponent(uid)}/one`,
+  ).catch(() => null);
+
+const getApplicantReviewStatus = async (applicantId: string) =>
+  requestSumsub<SumsubReviewStatusResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/status`,
+  );
+
+const getApplicantData = async (applicantId: string) =>
+  requestSumsub<SumsubApplicantDataResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/one`,
+  ).catch(() => null);
+
+const getRequiredIdDocsStatus = async (applicantId: string) =>
+  requestSumsub<SumsubRequiredIdDocsStatusResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/requiredIdDocsStatus`,
+  ).catch(() => null);
+
+const getAllDocs = async (applicantId: string) =>
+  requestSumsub<SumsubAllDocsResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/allDocs/docs`,
+  ).catch(() => null);
+
+const getApplicantImageMetadata = async (applicantId: string) =>
+  requestSumsub<SumsubImageMetadataResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/metadata/resources`,
+  )
+    .then((metadata) => {
+      console.log("[sumsub-dev] image metadata loaded", {
+        applicantId,
+        resourcesCount: Array.isArray(metadata?.items) ? metadata.items.length : 0,
+      });
+      return metadata;
+    })
+    .catch((error) => {
+    console.warn("[sumsub-dev] image metadata unavailable", {
+      applicantId,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  });
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+const collectRecords = (value: unknown): Record<string, unknown>[] => {
+  if (Array.isArray(value)) {
+    return value.flatMap(collectRecords);
+  }
+
+  if (!isRecord(value)) {
+    return [];
+  }
+
+  return [value, ...Object.values(value).flatMap(collectRecords)];
+};
+
+const getUpperText = (value: unknown) => (typeof value === "string" ? value.toUpperCase() : null);
+
+const getNestedReviewAnswer = (record: Record<string, unknown>) => {
+  const direct = getUpperText(record.reviewAnswer);
+  const nested = isRecord(record.reviewResult) ? getUpperText(record.reviewResult.reviewAnswer) : null;
+
+  return direct ?? nested;
+};
+
+const getRejectLabels = (reviewResult?: SumsubReviewStatusResponse["reviewResult"]) =>
+  Array.isArray(reviewResult?.rejectLabels) ? reviewResult.rejectLabels : [];
+
+const getResourceImageId = (item: SumsubImageResource | null | undefined) =>
+  typeof item?.id === "string" && item.id.trim()
+    ? item.id.trim()
+    : typeof item?.imageId === "string" && item.imageId.trim()
+      ? item.imageId.trim()
+      : "";
+
+const getResourceInspectionId = (item: SumsubImageResource | null | undefined) =>
+  typeof item?.inspectionId === "string" && item.inspectionId.trim() ? item.inspectionId.trim() : "";
+
+const getResourceKind = (item: SumsubImageResource | null | undefined) =>
+  [
+    item?.idDocDef?.idDocType,
+    item?.source,
+    item?.type,
+    item?.name,
+    item?.fileType,
+    item?.mimeType,
+  ]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join(" ")
+    .toUpperCase();
+
+const getResourceReviewAnswer = (item: SumsubImageResource | null | undefined) =>
+  item?.reviewResult?.reviewAnswer?.toUpperCase() ?? null;
+
+const isSelfieLikeResource = (item: SumsubImageResource) => {
+  const kind = getResourceKind(item);
+  const source = item.source?.toLowerCase();
+  const idDocType = item.idDocDef?.idDocType?.toUpperCase();
+
+  return (
+    idDocType === "SELFIE" ||
+    idDocType === "VIDEO_SELFIE" ||
+    source === "liveness" ||
+    source === "videoidentsnapshot" ||
+    source === "videoident" ||
+    source === "applicantphoto" ||
+    source === "applicant_photo" ||
+    kind.includes("SELFIE") ||
+    kind.includes("LIVENESS") ||
+    kind.includes("FACE") ||
+    kind.includes("VIDEOIDENTSNAPSHOT") ||
+    kind.includes("APPLICANT_PHOTO") ||
+    kind.includes("APPLICANT PHOTO")
+  );
+};
+
+const getSelfieResourceScore = (item: SumsubImageResource) => {
+  const kind = getResourceKind(item);
+  const reviewAnswer = getResourceReviewAnswer(item);
+  let score = 0;
+
+  if (reviewAnswer === "GREEN") {
+    score += 100;
+  }
+  if (kind.includes("SELFIE")) {
+    score += 50;
+  }
+  if (kind.includes("LIVENESS")) {
+    score += 40;
+  }
+  if (kind.includes("VIDEOIDENTSNAPSHOT") || kind.includes("VIDEOIDENT")) {
+    score += 30;
+  }
+  if (kind.includes("FACE")) {
+    score += 20;
+  }
+  if (kind.includes("APPLICANT_PHOTO") || kind.includes("APPLICANT PHOTO")) {
+    score += 10;
+  }
+
+  return score;
+};
+
+const describeSumsubImageResources = (metadata: SumsubImageMetadataResponse | null) => {
+  const items = Array.isArray(metadata?.items) ? metadata.items : [];
+
+  return items.map((item, index) => ({
+    index,
+    imageId: getResourceImageId(item) || null,
+    id: item.id ?? null,
+    previewId: item.previewId ?? null,
+    inspectionId: item.inspectionId ?? null,
+    attemptId: item.attemptId ?? null,
+    source: item.source ?? null,
+    type: item.type ?? null,
+    name: item.name ?? null,
+    idDocType: item.idDocDef?.idDocType ?? null,
+    reviewAnswer: item.reviewResult?.reviewAnswer ?? null,
+    deactivated: item.deactivated ?? null,
+    selfieCandidate: item.deactivated !== true && Boolean(getResourceImageId(item)) && isSelfieLikeResource(item),
+    keys: Object.keys(item).slice(0, 20),
+  }));
+};
+
+const getApprovedSelfieResource = (metadata: SumsubImageMetadataResponse | null) => {
+  const items = Array.isArray(metadata?.items) ? metadata.items : [];
+  const candidates = items
+    .filter((item) => item.deactivated !== true && Boolean(getResourceImageId(item)) && isSelfieLikeResource(item))
+    .sort((a, b) => getSelfieResourceScore(b) - getSelfieResourceScore(a));
+
+  return candidates[0] ?? null;
+};
+
+const syncVerifiedSelfieFromSumsub = async (uid: string, options: { forceDev?: boolean } = {}) => {
+  const firestore = requireFirestore();
+
+  const userRef = firestore.collection("users").doc(uid);
+  const userSnapshot = await userRef.get();
+  const user = userSnapshot.data() ?? {};
+
+  if (!options.forceDev && (
+      user.role !== "worker" ||
+      user.verificationStatus !== "approved" ||
+      user.isIdentityVerified !== true ||
+      user.kycProvider !== "sumsub"
+    )) {
+    throw new Error("La cuenta no tiene KYC Sumsub aprobado.");
+  }
+
+  const applicantIdFromProfile =
+    !options.forceDev && typeof user.applicantId === "string" && user.applicantId.trim()
+      ? user.applicantId.trim()
+      : !options.forceDev && typeof user.kycSessionId === "string" && user.kycSessionId.trim()
+        ? user.kycSessionId.trim()
+        : "";
+  const applicant = await getApplicantByExternalUserId(uid);
+  const applicantId = applicant?.id || applicantIdFromProfile;
+
+  if (!applicantId) {
+    throw new Error("No encontramos applicantId de Sumsub para esta cuenta.");
+  }
+
+  const review = await getApplicantReviewStatus(applicantId);
+  const reviewStatus = review.reviewStatus ?? null;
+  const reviewAnswer = review.reviewResult?.reviewAnswer ?? null;
+
+  if (options.forceDev && (applicant?.externalUserId !== uid || reviewStatus !== "completed" || reviewAnswer !== "GREEN")) {
+    console.warn("[sumsub-dev] force sync rejected because Sumsub is not approved for uid", {
+      uid,
+      applicantId,
+      applicantExternalUserId: applicant?.externalUserId ?? null,
+      reviewStatus,
+      reviewAnswer,
+    });
+    throw new Error("Sumsub no confirma KYC completed/GREEN para este uid.");
+  }
+
+  const selfieMetadata = await getApplicantImageMetadata(applicantId);
+  const approvedSelfieResource = getApprovedSelfieResource(selfieMetadata);
+  const approvedSelfieImageId = getResourceImageId(approvedSelfieResource);
+
+  console.log("[sumsub-dev] force selfie sync lookup", {
+    uid,
+    applicantId,
+    forceDev: options.forceDev === true,
+    applicantExternalUserId: applicant?.externalUserId ?? null,
+    reviewStatus,
+    reviewAnswer,
+    resourcesCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+    selectedResource: approvedSelfieResource
+      ? {
+          imageId: approvedSelfieImageId || null,
+          previewId: approvedSelfieResource.previewId ?? null,
+          inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+          source: approvedSelfieResource.source ?? null,
+          type: approvedSelfieResource.type ?? null,
+          name: approvedSelfieResource.name ?? null,
+          idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+          reviewAnswer: approvedSelfieResource.reviewResult?.reviewAnswer ?? null,
+        }
+      : null,
+  });
+
+  if (!approvedSelfieImageId) {
+    console.warn("[sumsub-dev] Sumsub no devolvio selfie descargable para este applicant.", {
+      uid,
+      applicantId,
+      resourcesCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+    });
+    await userRef.set({
+      verifiedSelfieResource: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    return {
+      synced: false,
+      applicantId,
+      reason: "approved-selfie-resource-not-found",
+      verifiedSelfieUrl: null,
+    };
+  }
+
+  const verifiedSelfieUrl = await uploadVerifiedSelfieToCloudinary(uid, {
+    applicantId,
+    inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+    imageId: approvedSelfieImageId,
+    resourceType: approvedSelfieResource.idDocDef?.idDocType ?? approvedSelfieResource.source ?? null,
+  });
+  const verifiedSelfieResource = {
+    provider: "sumsub",
+    applicantId,
+    inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+    imageId: approvedSelfieImageId,
+    previewId: approvedSelfieResource.previewId ?? null,
+    source: approvedSelfieResource.source ?? null,
+    idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+  };
+
+  if (!verifiedSelfieUrl) {
+    console.warn("[sumsub-dev] Sumsub selfie found but download/upload failed.", {
+      uid,
+      applicantId,
+      verifiedSelfieResource,
+    });
+    await userRef.set({
+      verifiedSelfieResource,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    return {
+      synced: false,
+      applicantId,
+      reason: "selfie-download-or-upload-failed",
+      verifiedSelfieUrl: null,
+      verifiedSelfieResource,
+    };
+  }
+
+  const update = {
+    kycProvider: "sumsub",
+    kycExternalUserId: uid,
+    kycSessionId: applicantId,
+    applicantId,
+    kycStatus: "approved",
+    verificationStatus: "approved",
+    isIdentityVerified: true,
+    canWork: user.role === "worker" ? true : user.canWork === true,
+    verifiedSelfieUrl,
+    profilePhotoUrl: verifiedSelfieUrl,
+    profilePhotoURL: verifiedSelfieUrl,
+    photoURL: verifiedSelfieUrl,
+    avatarSource: "kyc_selfie",
+    verifiedSelfieResource,
+    verifiedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  const batch = firestore.batch();
+  const publicProfileUpdate = {
+    profilePhotoUrl: verifiedSelfieUrl,
+    profilePhotoURL: verifiedSelfieUrl,
+    photoURL: verifiedSelfieUrl,
+    verifiedSelfieUrl,
+    avatarSource: "kyc_selfie",
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  batch.set(userRef, update, { merge: true });
+  batch.set(firestore.collection("publicProfiles").doc(uid), publicProfileUpdate, { merge: true });
+  await batch.commit();
+
+  console.log("[sumsub-dev] force selfie sync written", {
+    uid,
+    applicantId,
+    verifiedSelfieUrl,
+    userPath: `users/${uid}`,
+    publicProfilePath: `publicProfiles/${uid}`,
+    fields: Object.keys(update),
+  });
+
+  return {
+    synced: true,
+    forceDev: options.forceDev === true,
+    applicantId,
+    verifiedSelfieUrl,
+    verifiedSelfieResource,
+  };
+};
+
+const acceptedIdentityDocTypes = new Set(["ID_CARD", "IDENTITY_CARD", "ID", "DNI"]);
+const acceptedIdentityCountries = new Set(["ARG", "AR"]);
+
+const getDetectedDocuments = (...sources: unknown[]) =>
+  sources
+    .flatMap(collectRecords)
+    .map((record) => ({
+      idDocType: getUpperText(record.idDocType ?? record.docType ?? record.type),
+      country: getUpperText(record.country ?? record.countryCode),
+      reviewAnswer: getNestedReviewAnswer(record),
+      reviewStatus: getUpperText(record.reviewStatus ?? record.status),
+    }))
+    .filter((document) => document.idDocType || document.country || document.reviewAnswer || document.reviewStatus);
+
+const hasApprovedIdentityDocument = (detectedDocuments: ReturnType<typeof getDetectedDocuments>) =>
+  detectedDocuments.some(
+    (document) =>
+      document.idDocType &&
+      acceptedIdentityDocTypes.has(document.idDocType) &&
+      document.country &&
+      acceptedIdentityCountries.has(document.country) &&
+      (document.reviewAnswer === "GREEN" || document.reviewStatus === "COMPLETED"),
+  );
+
+const hasApprovedFaceOrLivenessCheck = (...sources: unknown[]) =>
+  collectRecords(sources).some((record) => {
+    const keyText = Object.entries(record)
+      .map(([key, value]) => `${key}:${typeof value === "string" ? value : ""}`)
+      .join("|")
+      .toUpperCase();
+    const looksLikeFaceCheck =
+      keyText.includes("SELFIE") ||
+      keyText.includes("LIVENESS") ||
+      keyText.includes("FACE") ||
+      keyText.includes("APPLICANT_DATA");
+    const answer = getNestedReviewAnswer(record);
+    const status = getUpperText(record.reviewStatus ?? record.status);
+
+    return looksLikeFaceCheck && (answer === "GREEN" || status === "COMPLETED");
+  });
+
+const mapSumsubStatus = (
+  input: {
+    uid: string;
+    applicant: SumsubApplicantResponse;
+    review: SumsubReviewStatusResponse;
+    applicantData: SumsubApplicantDataResponse | null;
+    requiredIdDocsStatus: SumsubRequiredIdDocsStatusResponse | null;
+    allDocs: SumsubAllDocsResponse | null;
+  },
+) => {
+  const reviewStatus = input.review.reviewStatus;
+  const reviewAnswer = input.review.reviewResult?.reviewAnswer;
+  const rejectLabels = getRejectLabels(input.review.reviewResult);
+  const detectedDocuments = getDetectedDocuments(input.applicantData, input.requiredIdDocsStatus, input.allDocs);
+  const externalUserIdMatches = input.applicant.externalUserId === input.uid;
+  const reviewIsGreen = reviewStatus === "completed" && reviewAnswer === "GREEN" && rejectLabels.length === 0;
+  const documentCheckPassed = hasApprovedIdentityDocument(detectedDocuments);
+  const faceOrLivenessPassed = hasApprovedFaceOrLivenessCheck(
+    input.applicantData,
+    input.requiredIdDocsStatus,
+    input.allDocs,
+  );
+  const canAutoApprove =
+    externalUserIdMatches &&
+    reviewIsGreen &&
+    documentCheckPassed &&
+    faceOrLivenessPassed;
+  const approvalDecision = {
+    approved: canAutoApprove,
+    autoApproveSumsubSandbox,
+    externalUserIdMatches,
+    reviewStatus: reviewStatus ?? null,
+    reviewAnswer: reviewAnswer ?? null,
+    rejectLabels,
+    detectedDocuments,
+    documentCheckPassed,
+    faceOrLivenessPassed,
+    reasons: [
+      !externalUserIdMatches ? "externalUserId no coincide con Firebase uid" : null,
+      !reviewIsGreen ? "reviewStatus/reviewAnswer no confirman GREEN final sin rechazos" : null,
+      !documentCheckPassed ? "no hay evidencia fuerte de DNI/ID_CARD ARG aprobado" : null,
+      !faceOrLivenessPassed ? "no hay evidencia fuerte de selfie/liveness/face match aprobado" : null,
+    ].filter(Boolean),
+  };
+
+  if (canAutoApprove) {
+    return {
+      kycStatus: "approved",
+      verificationStatus: "approved",
+      isIdentityVerified: true,
+      canWork: true,
+      approvalDecision,
+    };
+  }
+
+  if (reviewStatus === "completed" && reviewAnswer === "RED") {
+    return {
+      kycStatus: "rejected",
+      verificationStatus: "rejected",
+      isIdentityVerified: false,
+      canWork: false,
+      approvalDecision,
+    };
+  }
+
+  return {
+    kycStatus: reviewStatus === "init" ? "pending" : "in_review",
+    verificationStatus: "pending",
+    isIdentityVerified: false,
+    canWork: false,
+    approvalDecision,
+  };
+};
+
+const getRejectionReason = (reviewResult?: SumsubReviewStatusResponse["reviewResult"]) =>
+  reviewResult?.moderationComment ??
+  (Array.isArray(reviewResult?.rejectLabels) ? reviewResult.rejectLabels.join(", ") : null) ??
+  null;
+
+const getAuthenticatedUid = async (request: express.Request) => {
+  const authorization = request.header("authorization") ?? "";
+  const idToken = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : null;
+  const bodyUid = typeof request.body?.uid === "string" && request.body.uid.trim() ? request.body.uid.trim() : null;
+
+  console.log("[sumsub-dev] auth input", {
+    hasAuthorization: Boolean(authorization),
+    hasBearerToken: Boolean(idToken),
+    bodyUid,
+    skipFirebaseAdminAuth,
+  });
+
+  if (skipFirebaseAdminAuth) {
+    if (!bodyUid || bodyUid === "dev-local-user") {
+      throw new Error("DEV_SKIP_FIREBASE_ADMIN_AUTH requiere body.uid real. No se permite usar dev-local-user para KYC.");
+    }
+
+    console.log("[sumsub-dev] using body uid as externalUserId because Firebase Admin auth is skipped", {
+      uid: bodyUid,
+    });
+    return bodyUid;
+  }
+
+  if (!idToken) {
+    return null;
+  }
+
+  const verifiedToken = await getAuth().verifyIdToken(idToken);
+  const verifiedUid = verifiedToken.uid;
+
+  if (bodyUid && bodyUid !== verifiedUid) {
+    throw new Error(`El body.uid (${bodyUid}) no coincide con el Firebase auth.uid (${verifiedUid}).`);
+  }
+
+  console.log("[sumsub-dev] Firebase token verified", {
+    authUid: verifiedUid,
+    bodyUid,
+    externalUserId: verifiedUid,
+  });
+
+  return verifiedUid;
+};
+
 const app = express();
 
-app.use(cors());
+app.use(cors({ origin: "*" }));
 app.use(express.json({ limit: "1mb" }));
 app.use((request, _response, next) => {
   console.log("[sumsub-dev] incoming", request.method, request.url);
@@ -126,6 +914,8 @@ app.get("/health", (_request, response) => {
 console.log("[sumsub-dev] Registered route: GET /health");
 console.log("[sumsub-dev] Registered route: GET /sumsub/config-check");
 console.log("[sumsub-dev] Registered route: POST /sumsub/access-token");
+console.log("[sumsub-dev] Registered route: POST /sumsub/status");
+console.log("[sumsub-dev] Registered route: POST /sumsub/sync-selfie");
 
 app.get("/sumsub/config-check", (_request, response) => {
   response.json(getSafeSumsubConfigCheck());
@@ -133,27 +923,36 @@ app.get("/sumsub/config-check", (_request, response) => {
 
 app.post("/sumsub/access-token", async (request, response) => {
   try {
-    const authorization = request.header("authorization") ?? "";
-    const idToken = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : null;
-    const bodyUid = typeof request.body?.uid === "string" && request.body.uid.trim() ? request.body.uid.trim() : null;
-    const uid = skipFirebaseAdminAuth
-      ? bodyUid ?? "dev-local-user"
-      : idToken
-        ? (await getAuth().verifyIdToken(idToken)).uid
-        : null;
+    const uid = await getAuthenticatedUid(request);
 
     if (!uid) {
       response.status(401).json({ message: "Falta Authorization Bearer token." });
       return;
     }
 
-    console.log("[sumsub-dev] using externalUserId:", uid);
+    console.log("[sumsub-dev] creating Sumsub token with externalUserId", {
+      uid,
+      externalUserId: uid,
+    });
     const accessToken = await createSumsubAccessToken(uid);
+    const applicant = await getApplicantByExternalUserId(uid);
+    const applicantId = applicant?.id ?? null;
+
+    console.log("[sumsub-dev] Sumsub token created", {
+      uid,
+      externalUserId: uid,
+      applicantId,
+      hasAccessToken: Boolean(accessToken),
+      levelName: getSumsubConfig().levelName,
+    });
 
     if (db) {
+      console.log("[sumsub-dev] writing pending KYC state", { uid, path: `users/${uid}` });
       await db.collection("users").doc(uid).set(
         {
           kycProvider: "sumsub",
+          kycExternalUserId: uid,
+          kycSessionId: applicantId ?? uid,
           kycStatus: "pending",
           verificationStatus: "pending",
           isIdentityVerified: false,
@@ -162,19 +961,279 @@ app.post("/sumsub/access-token", async (request, response) => {
         },
         { merge: true },
       );
+      console.log("[sumsub-dev] pending KYC state written", { uid, path: `users/${uid}` });
     }
 
     response.json({
       success: true,
       token: accessToken,
       accessToken,
+      payload: {
+        token: accessToken,
+        accessToken,
+      },
       userId: uid,
+      externalUserId: uid,
+      applicantId,
       levelName: getSumsubConfig().levelName,
     });
   } catch (error) {
     console.error("[sumsub-dev] access-token failed", error instanceof Error ? error.message : "unknown error");
     response.status(500).json({
       message: error instanceof Error ? error.message : "No se pudo generar el accessToken de Sumsub.",
+    });
+  }
+});
+
+app.post("/sumsub/status", async (request, response) => {
+  try {
+    const uid = await getAuthenticatedUid(request);
+
+    if (!uid) {
+      response.status(401).json({ message: "Falta Authorization Bearer token." });
+      return;
+    }
+
+    const applicant = await getApplicantByExternalUserId(uid);
+    const applicantId = applicant?.id ?? null;
+
+    if (!applicantId) {
+      response.json({
+        success: true,
+        provider: "sumsub",
+        userId: uid,
+        externalUserId: uid,
+        applicantId: null,
+        reviewStatus: null,
+        reviewAnswer: null,
+        kycStatus: "pending",
+        verificationStatus: "pending",
+        isIdentityVerified: false,
+        canWork: false,
+      });
+      return;
+    }
+    const confirmedApplicant = applicant as SumsubApplicantResponse;
+
+    const [review, applicantData, requiredIdDocsStatus, allDocs] = await Promise.all([
+      getApplicantReviewStatus(applicantId),
+      getApplicantData(applicantId),
+      getRequiredIdDocsStatus(applicantId),
+      getAllDocs(applicantId),
+    ]);
+    const reviewStatus = review.reviewStatus ?? null;
+    const reviewAnswer = review.reviewResult?.reviewAnswer ?? null;
+    const mapped = mapSumsubStatus({
+      uid,
+      applicant: confirmedApplicant,
+      review,
+      applicantData,
+      requiredIdDocsStatus,
+      allDocs,
+    });
+    const rejectionReason = getRejectionReason(review.reviewResult);
+    const selfieMetadata = mapped.verificationStatus === "approved" ? await getApplicantImageMetadata(applicantId) : null;
+    const approvedSelfieResource = getApprovedSelfieResource(selfieMetadata);
+    const approvedSelfieImageId = getResourceImageId(approvedSelfieResource);
+    if (mapped.verificationStatus === "approved") {
+      console.log("[sumsub-dev] verified selfie lookup", {
+        uid,
+        applicantId,
+        inspectionId: approvedSelfieResource?.inspectionId ?? null,
+        metadataItemsCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+        resourcesCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+        foundApprovedSelfie: Boolean(approvedSelfieImageId),
+        selfieResource: approvedSelfieResource
+          ? {
+              imageId: approvedSelfieImageId || null,
+              inspectionId: approvedSelfieResource.inspectionId ?? null,
+              source: approvedSelfieResource.source ?? null,
+              type: approvedSelfieResource.type ?? null,
+              name: approvedSelfieResource.name ?? null,
+              idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+              reviewAnswer: approvedSelfieResource.reviewResult?.reviewAnswer ?? null,
+            }
+          : null,
+      });
+      if (!approvedSelfieImageId) {
+        console.warn("[sumsub-dev] Sumsub no devolvio selfie descargable para este applicant.", {
+          uid,
+          applicantId,
+          resourcesCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+        });
+      }
+    }
+
+    console.log("[sumsub-dev] Sumsub status resolved", {
+      uid,
+      applicantId,
+      applicantExternalUserId: confirmedApplicant.externalUserId ?? null,
+      reviewStatus,
+      reviewAnswer,
+      rejectLabels: review.reviewResult?.rejectLabels ?? null,
+      approvalDecision: mapped.approvalDecision,
+      mapped,
+      rejectionReason,
+    });
+
+    if (db) {
+      const currentUserSnapshot = await db.collection("users").doc(uid).get();
+      const currentUser = currentUserSnapshot.data() ?? {};
+      const existingVerifiedSelfieUrl =
+        typeof currentUser.verifiedSelfieUrl === "string" && currentUser.verifiedSelfieUrl.trim()
+          ? currentUser.verifiedSelfieUrl.trim()
+          : "";
+      const downloadedVerifiedSelfieUrl = approvedSelfieResource
+        ? await uploadVerifiedSelfieToCloudinary(uid, {
+            applicantId,
+            inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+            imageId: approvedSelfieImageId || null,
+            resourceType: approvedSelfieResource.idDocDef?.idDocType ?? approvedSelfieResource.source ?? null,
+          })
+        : null;
+      if (mapped.verificationStatus === "approved") {
+        console.log("[sumsub-dev] verified selfie sync result", {
+          uid,
+          applicantId,
+          inspectionId: approvedSelfieResource?.inspectionId ?? null,
+          foundApprovedSelfie: Boolean(approvedSelfieImageId),
+          uploadedToCloudinary: Boolean(downloadedVerifiedSelfieUrl),
+          finalUrl: downloadedVerifiedSelfieUrl ?? existingVerifiedSelfieUrl ?? null,
+          reason: !approvedSelfieImageId
+            ? "approved-selfie-resource-not-found"
+            : !downloadedVerifiedSelfieUrl
+              ? "selfie-download-or-upload-failed"
+              : "synced",
+        });
+      }
+      const nextProfilePhotoUrl = downloadedVerifiedSelfieUrl ?? existingVerifiedSelfieUrl;
+      const payload = {
+        kycProvider: "sumsub",
+        kycExternalUserId: uid,
+        kycSessionId: applicantId,
+        kycStatus: mapped.kycStatus,
+        verificationStatus: mapped.verificationStatus,
+        isIdentityVerified: mapped.isIdentityVerified,
+        canWork: mapped.canWork,
+        rejectionReason,
+        verifiedSelfieUrl: nextProfilePhotoUrl || null,
+        profilePhotoUrl:
+          nextProfilePhotoUrl || (typeof currentUser.profilePhotoUrl === "string" ? currentUser.profilePhotoUrl : ""),
+        profilePhotoURL:
+          nextProfilePhotoUrl || (typeof currentUser.profilePhotoURL === "string" ? currentUser.profilePhotoURL : ""),
+        photoURL: nextProfilePhotoUrl || (typeof currentUser.photoURL === "string" ? currentUser.photoURL : ""),
+        avatarSource:
+          mapped.verificationStatus === "approved" && nextProfilePhotoUrl
+            ? "kyc_selfie"
+            : typeof currentUser.avatarSource === "string"
+              ? currentUser.avatarSource
+              : null,
+        verifiedSelfieResource: approvedSelfieResource
+          ? {
+              provider: "sumsub",
+              applicantId,
+              imageId: approvedSelfieImageId || null,
+              previewId: approvedSelfieResource.previewId ?? null,
+              inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+              source: approvedSelfieResource.source ?? null,
+              idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+            }
+          : null,
+        verifiedAt: mapped.verificationStatus === "approved" ? FieldValue.serverTimestamp() : null,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      console.log("[sumsub-dev] writing resolved KYC state", {
+        uid,
+        path: `users/${uid}`,
+        fields: Object.keys(payload),
+      });
+
+      await db.collection("users").doc(uid).set(payload, { merge: true });
+      if (mapped.verificationStatus === "approved") {
+        const publicProfilePhotoPayload = nextProfilePhotoUrl
+          ? {
+              profilePhotoUrl: nextProfilePhotoUrl,
+              profilePhotoURL: nextProfilePhotoUrl,
+              photoURL: nextProfilePhotoUrl,
+              verifiedSelfieUrl: nextProfilePhotoUrl,
+              avatarSource: "kyc_selfie",
+              updatedAt: FieldValue.serverTimestamp(),
+            }
+          : {
+              verifiedSelfieResource: payload.verifiedSelfieResource,
+              updatedAt: FieldValue.serverTimestamp(),
+            };
+        await db.collection("publicProfiles").doc(uid).set(publicProfilePhotoPayload, { merge: true });
+      }
+      await db.collection("worker_verifications").doc(uid).set(
+        {
+          uid,
+          userId: uid,
+          externalUserId: uid,
+          provider: "sumsub",
+          kycProvider: "sumsub",
+          kycExternalUserId: uid,
+          approvedByBackend: mapped.approvalDecision.approved,
+          approvalDecision: mapped.approvalDecision,
+          status: mapped.verificationStatus,
+          verificationStatus: mapped.verificationStatus,
+          kycStatus: mapped.kycStatus,
+          rejectionReason,
+          applicantId,
+          reviewStatus,
+          reviewAnswer,
+          updatedAt: FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+      console.log("[sumsub-dev] resolved KYC state written", { uid, applicantId });
+    }
+
+    response.json({
+      success: true,
+      provider: "sumsub",
+      userId: uid,
+      externalUserId: uid,
+      applicantId,
+      reviewStatus,
+      reviewAnswer,
+      rejectionReason,
+      ...mapped,
+      approvedByBackend: mapped.approvalDecision.approved,
+      approvalDecision: mapped.approvalDecision,
+    });
+  } catch (error) {
+    console.error("[sumsub-dev] status failed", error instanceof Error ? error.message : "unknown error");
+    response.status(500).json({
+      message: error instanceof Error ? error.message : "No se pudo consultar el estado de Sumsub.",
+    });
+  }
+});
+
+app.post("/sumsub/sync-selfie", async (request, response) => {
+  try {
+    const uid = await getAuthenticatedUid(request);
+
+    if (!uid) {
+      response.status(401).json({ message: "Falta Authorization Bearer token." });
+      return;
+    }
+
+    const result = await syncVerifiedSelfieFromSumsub(uid, { forceDev: true });
+
+    response.json({
+      success: true,
+      provider: "sumsub",
+      userId: uid,
+      externalUserId: uid,
+      ...result,
+    });
+  } catch (error) {
+    console.error("[sumsub-dev] sync-selfie failed", error instanceof Error ? error.message : "unknown error");
+    response.status(500).json({
+      message: error instanceof Error ? error.message : "No se pudo sincronizar la selfie verificada de Sumsub.",
     });
   }
 });

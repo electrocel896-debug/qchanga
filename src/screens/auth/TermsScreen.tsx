@@ -13,98 +13,78 @@ import { colors } from "@/theme/colors";
 import { spacing } from "@/theme/spacing";
 import { AuthStackParamList } from "@/types/navigation";
 
-const TERMS_VERSION = "v1.0";
-const TERMS_STORAGE_KEY = "QUE_CHANGA_APP_TERMS_ACCEPTANCE";
+const TERMS_VERSION = "1.1";
+const PRIVACY_VERSION = "1.0";
+const LEGAL_STORAGE_KEY = "Q´CHANGA_APP_LEGAL_ACCEPTANCE";
 
-const sections = [
+const termsSections = [
+  {
+    title: "Naturaleza de la plataforma",
+    intro:
+      "Q´CHANGA es una plataforma digital destinada a conectar personas que necesitan resolver changas con personas dispuestas a realizarlas.",
+    body:
+      "Q´CHANGA actúa únicamente como intermediaria tecnológica entre usuarios. No es empleador, no crea relación laboral, no dirige la prestación del servicio y no garantiza resultados, pagos ni disponibilidad.",
+  },
   {
     title: "Responsabilidad del usuario",
-    intro: "Q´CHANGA NO SE RESPONSABILIZA POR EL USO INDEBIDO O MAL USO DE LA PLATAFORMA.",
-    body: "El usuario es el único responsable de todas las acciones realizadas dentro de la aplicación, incluyendo:",
-    items: [
-      "Publicación de changas",
-      "Postulación a changas",
-      "Acuerdos entre usuarios",
-      "Pagos y formas de pago",
-      "Conducta dentro de la plataforma",
-    ],
+    intro:
+      "Cada usuario es responsable por la información que publica, las postulaciones que realiza, los acuerdos que celebra, su conducta dentro de la app y el cumplimiento de lo pactado con otros usuarios.",
+    body:
+      "Los valores, horarios, formas de pago y condiciones particulares de cada changa son responsabilidad exclusiva de solicitantes y changadores.",
   },
   {
-    title: "Naturaleza del servicio",
-    intro: "Q´CHANGA es una plataforma digital cuya finalidad es conectar personas que necesitan realizar una changa con personas dispuestas a realizarla.",
-    body: "Q´CHANGA:",
-    items: [
-      "NO participa en acuerdos entre usuarios",
-      "NO garantiza resultados, calidad ni cumplimiento de ninguna changa",
-      "NO interviene en conflictos entre partes",
-      "NO es empleador ni contratista",
-      "Todas las relaciones son directamente entre los usuarios",
-    ],
+    title: "Conducta, moderación y uso prohibido",
+    intro:
+      "Está prohibido acosar, discriminar, amenazar, publicar contenido sexual o ilegal, realizar fraude, spam, engaños, suplantar identidad o intentar vulnerar la plataforma.",
+    body:
+      "Q´CHANGA puede moderar publicaciones, perfiles, reportes y chats de forma manual o automática, y podrá limitar, suspender o eliminar cuentas ante conductas sospechosas o abusivas.",
   },
   {
-    title: "Tarifas y cálculo de costos",
-    intro: "Q´CHANGA puede sugerir o calcular valores estimados, incluyendo tarifa por hora de changa y total estimado de la changa.",
-    body: "Estos valores son:",
-    items: [
-      "Orientativos y automáticos",
-      "No obligatorios",
-      "No constituyen contrato ni garantía de pago",
-      "El valor final de la changa y sus condiciones son responsabilidad exclusiva de los usuarios",
-    ],
+    title: "Pagos, costos y futuras funciones",
+    intro:
+      "La app puede mostrar importes estimados o referencias de tarifa solo con fines orientativos. El acuerdo final de cada changa corresponde a los usuarios.",
+    body:
+      "Q´CHANGA podrá incorporar pagos digitales, comisiones, cargos de servicio o integraciones financieras en futuras versiones, con condiciones adicionales cuando corresponda.",
   },
   {
-    title: "Modificaciones de la app",
-    intro: "Q´CHANGA se reserva el derecho de modificar funciones, cambiar condiciones de uso, ajustar cálculos o tarifas y actualizar políticas en cualquier momento, sin necesidad de aviso previo.",
-    body: "El uso continuo de Q´CHANGA implica la aceptación de dichos cambios.",
+    title: "Cuenta, seguridad y eliminación",
+    intro:
+      "Cada cuenta es personal e intransferible. El usuario debe mantener datos veraces y actualizados, y cuidar el acceso a su cuenta.",
+    body:
+      "El usuario puede solicitar la eliminación de su cuenta. Algunos datos podrán conservarse temporalmente por motivos legales, antifraude, seguridad, auditoría o prevención de abuso.",
+  },
+];
+
+const privacySections = [
+  {
+    title: "Datos recopilados",
+    intro:
+      "Q´CHANGA puede recopilar nombre y apellido, teléfono, email, ubicación aproximada o GPS, DNI, selfie o fotografía de verificación, fotos cargadas, mensajes y chats, datos técnicos del dispositivo, notificaciones y registros de actividad.",
   },
   {
-    title: "Datos personales y verificación",
-    intro: "Para utilizar ciertas funciones de Q´CHANGA, el usuario puede ser requerido a proporcionar Documento Nacional de Identidad (DNI), fotografías del DNI, fotografía tipo selfie y datos personales.",
-    body: "Estos datos son utilizados con fines de verificación de identidad, seguridad de la plataforma y prevención de fraude.",
+    title: "Finalidad del uso de datos",
+    intro:
+      "Los datos se utilizan para operar la plataforma, verificar identidad, prevenir fraude, mejorar la seguridad, moderar contenido, brindar soporte técnico y mejorar el servicio.",
   },
   {
-    title: "Seguridad de la información",
-    intro: "Q´CHANGA implementa medidas razonables de seguridad para proteger los datos.",
-    body: "Sin embargo, el usuario entiende que ningún sistema es completamente seguro y puede existir riesgo de accesos no autorizados. Q´CHANGA NO SE RESPONSABILIZA por daños derivados de hackeos, filtraciones o accesos indebidos fuera de su control razonable.",
+    title: "Verificación de identidad",
+    intro:
+      "El DNI y la selfie se utilizan únicamente para validación, seguridad y prevención de fraude. Q´CHANGA puede usar sistemas automáticos y proveedores externos de verificación, y rechazar verificaciones sospechosas.",
   },
   {
-    title: "Limitación de responsabilidad",
-    intro: "Q´CHANGA no será responsable por:",
-    items: [
-      "Incumplimientos entre usuarios en una changa",
-      "Estafas o engaños",
-      "Daños, pérdidas o perjuicios",
-      "Problemas en pagos",
-      "Calidad o resultado de una changa",
-      "El usuario acepta utilizar Q´CHANGA bajo su propio riesgo",
-    ],
+    title: "Ubicación, chats y conservación",
+    intro:
+      "La ubicación puede usarse para mostrar changas cercanas y no se publica públicamente de forma abierta. Los chats pueden ser moderados automáticamente. Algunos datos pueden conservarse temporalmente por seguridad, auditoría, prevención de fraude o requerimientos legales.",
   },
   {
-    title: "Cuenta de usuario",
-    items: [
-      "Cada cuenta es personal, única e intransferible",
-      "El usuario es responsable de su acceso",
-      "Toda actividad realizada será considerada propia",
-    ],
+    title: "Eliminación de cuenta y datos",
+    intro:
+      "El usuario podrá solicitar la eliminación de su cuenta y datos desde la configuración de perfil o mediante soporte oficial de Q´CHANGA.",
   },
   {
-    title: "Uso prohibido",
-    intro: "Está prohibido:",
-    items: [
-      "Usar Q´CHANGA para actividades ilegales",
-      "Proporcionar información falsa",
-      "Suplantar identidad",
-      "Realizar fraudes",
-      "Q´CHANGA podrá suspender o eliminar cuentas sin previo aviso",
-    ],
-  },
-  {
-    title: "Aceptación",
-    intro: "El uso de Q´CHANGA implica que el usuario ha leído, ha comprendido y acepta estos términos.",
-  },
-  {
-    title: "Declaración final",
-    intro: "Q´CHANGA es únicamente una plataforma de conexión entre personas para la realización de changas. Q´CHANGA NO es responsable por las acciones, acuerdos o resultados derivados del uso de la aplicación.",
+    title: "Seguridad, menores y cambios",
+    intro:
+      "Q´CHANGA implementa medidas razonables de seguridad, aunque ningún sistema es completamente invulnerable. La plataforma no está orientada a menores de edad y la Política de Privacidad podrá actualizarse en futuras versiones.",
   },
 ];
 
@@ -124,7 +104,7 @@ export const TermsScreen = ({ route }: Props) => {
   const { profile, refreshProfile } = useAuth();
   const fromRegister = route?.params?.fromRegister === true;
   const [reachedEnd, setReachedEnd] = useState(false);
-  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -135,34 +115,38 @@ export const TermsScreen = ({ route }: Props) => {
   };
 
   const handleContinue = async () => {
-    if (!acceptedTerms) {
+    if (!reachedEnd || !acceptedLegal) {
       return;
     }
 
     setIsSaving(true);
     setSaveError(null);
 
-    const termsAcceptedAt = new Date().toISOString();
+    const legalAcceptedAt = new Date().toISOString();
     const acceptance = {
       termsAccepted: true,
-      termsAcceptedAt,
+      privacyAccepted: true,
+      legalAcceptedAt,
+      termsAcceptedAt: legalAcceptedAt,
+      privacyAcceptedAt: legalAcceptedAt,
       termsVersion: TERMS_VERSION,
+      privacyVersion: PRIVACY_VERSION,
     };
 
     try {
       if (fromRegister) {
-        await AsyncStorage.setItem(TERMS_STORAGE_KEY, JSON.stringify(acceptance));
-        navigation.navigate("Register", { termsAccepted: true });
+        await AsyncStorage.setItem(LEGAL_STORAGE_KEY, JSON.stringify(acceptance));
+        navigation.navigate("Register", { legalAccepted: true, legalAcceptedAt });
         return;
       }
 
       if (profile?.id) {
-        await userService.acceptTerms(profile.id, TERMS_VERSION);
+        await userService.acceptTerms(profile.id, TERMS_VERSION, PRIVACY_VERSION);
         await refreshProfile(profile.id);
         return;
       }
 
-      await AsyncStorage.setItem(TERMS_STORAGE_KEY, JSON.stringify(acceptance));
+      await AsyncStorage.setItem(LEGAL_STORAGE_KEY, JSON.stringify(acceptance));
 
       if (navigation.canGoBack()) {
         navigation.goBack();
@@ -175,51 +159,73 @@ export const TermsScreen = ({ route }: Props) => {
   };
 
   return (
-    <Screen title="Términos y condiciones de uso" subtitle="Q´CHANGA" scrollable={false}>
+    <Screen
+      title="Condiciones legales de Q´CHANGA"
+      subtitle="Términos y Privacidad"
+      mobileTitle="Condiciones legales"
+      mobileSubtitle="Q´CHANGA  Términos y Privacidad"
+      scrollable={false}
+      legalHeaderCompactMobile
+    >
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         onScroll={handleScroll}
         scrollEventThrottle={16}
       >
-        {sections.map((section) => (
-          <Card key={section.title}>
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-              {section.intro ? <Text style={styles.text}>{section.intro}</Text> : null}
-              {section.body ? <Text style={styles.text}>{section.body}</Text> : null}
-              {section.items?.map((item) => (
-                <Text key={item} style={styles.item}>
-                  • {item}
-                </Text>
-              ))}
-            </View>
-          </Card>
-        ))}
+        <Text style={styles.updatedAtText}>Última actualización: Mayo 2026</Text>
+
+        <Card>
+          <View style={styles.section}>
+            <Text style={styles.groupTitle}>Términos y Condiciones</Text>
+            {termsSections.map((section) => (
+              <View key={section.title} style={styles.legalBlock}>
+                <Text style={styles.sectionTitle}>{section.title}</Text>
+                <Text style={styles.text}>{section.intro}</Text>
+                {section.body ? <Text style={styles.text}>{section.body}</Text> : null}
+              </View>
+            ))}
+          </View>
+        </Card>
+
+        <Card>
+          <View style={styles.section}>
+            <Text style={styles.groupTitle}>Política de Privacidad</Text>
+            {privacySections.map((section) => (
+              <View key={section.title} style={styles.legalBlock}>
+                <Text style={styles.sectionTitle}>{section.title}</Text>
+                <Text style={styles.text}>{section.intro}</Text>
+              </View>
+            ))}
+          </View>
+        </Card>
 
         <Card>
           <View style={styles.acceptanceSection}>
             {!reachedEnd ? (
-              <Text style={styles.helperText}>Leé los términos completos para poder aceptarlos.</Text>
+              <Text style={styles.helperText}>Leé las condiciones legales completas para poder aceptarlas.</Text>
             ) : null}
             <Pressable
               accessibilityRole="checkbox"
-              accessibilityState={{ checked: acceptedTerms, disabled: !reachedEnd }}
+              accessibilityState={{ checked: acceptedLegal, disabled: !reachedEnd }}
               disabled={!reachedEnd}
-              onPress={() => setAcceptedTerms((current) => !current)}
+              onPress={() => setAcceptedLegal((current) => !current)}
               style={[styles.checkboxRow, !reachedEnd && styles.disabledRow]}
             >
-              <View style={[styles.checkbox, acceptedTerms && styles.checkboxChecked]}>
-                {acceptedTerms ? <Text style={styles.checkboxMark}>X</Text> : null}
+              <View style={[styles.checkbox, acceptedLegal && styles.checkboxChecked]}>
+                {acceptedLegal ? <Text style={styles.checkboxMark}>X</Text> : null}
               </View>
-              <Text style={styles.checkboxText}>Leí y acepto los Términos y Condiciones de Q´CHANGA</Text>
+              <Text style={styles.checkboxText}>
+                Declaro haber leído y aceptado las Condiciones Legales, Términos y Política de Privacidad de Q´CHANGA
+              </Text>
             </Pressable>
             {saveError ? <Text style={styles.errorText}>{saveError}</Text> : null}
             <Button
-              title={isSaving ? "Guardando..." : "Continuar"}
+              title={isSaving ? "Guardando..." : "Acepto y continuar"}
               onPress={() => void handleContinue()}
-              disabled={!acceptedTerms || isSaving}
+              disabled={!reachedEnd || !acceptedLegal || isSaving}
             />
+            <Text style={styles.legalVersionText}>Versión legal v1.1</Text>
           </View>
         </Card>
       </ScrollView>
@@ -236,20 +242,30 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xl,
   },
   section: {
-    gap: spacing.sm,
+    gap: spacing.md,
+  },
+  updatedAtText: {
+    color: colors.mutedText,
+    fontSize: 12,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  groupTitle: {
+    color: colors.primary,
+    fontSize: 18,
+    fontWeight: "900",
+    textTransform: "uppercase",
+  },
+  legalBlock: {
+    gap: spacing.xs,
   },
   sectionTitle: {
     color: colors.text,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "800",
-    textTransform: "uppercase",
   },
   text: {
     color: colors.text,
-    lineHeight: 21,
-  },
-  item: {
-    color: colors.mutedText,
     lineHeight: 21,
   },
   acceptanceSection: {
@@ -295,7 +311,10 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontWeight: "600",
   },
+  legalVersionText: {
+    color: colors.mutedText,
+    fontSize: 12,
+    fontWeight: "700",
+    textAlign: "center",
+  },
 });
-
-
-

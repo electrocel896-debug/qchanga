@@ -12,7 +12,6 @@ import {
   getApplicationStatusLabel,
   getJobPaymentStatusLabel,
   getJobStatusLabel,
-  isJobPaymentDue,
 } from "@/constants/job";
 import { useAuth } from "@/hooks/useAuth";
 import { applicationService } from "@/services/applicationService";
@@ -26,13 +25,8 @@ import { Job, JobApplication, UserProfile } from "@/types/entities";
 import { ClientStackScreenProps } from "@/types/navigation";
 
 const ACTIVE_APPLICATION_STATUSES = ["pending", "accepted"] as const;
-const HISTORY_JOB_STATUSES = ["completed", "cancelled"] as const;
 
 type JobsViewMode = "active" | "history";
-
-const canArchiveJob = (job: Job) =>
-  HISTORY_JOB_STATUSES.includes(job.status as (typeof HISTORY_JOB_STATUSES)[number]) ||
-  (job.paymentStatus === "paid" && isJobPaymentDue(job));
 
 export const MyJobsScreen = () => {
   const navigation = useNavigation<ClientStackScreenProps<"MyJobs">["navigation"]>();
@@ -152,22 +146,6 @@ export const MyJobsScreen = () => {
     }
   };
 
-  const handleArchiveJob = async (job: Job) => {
-    setProcessingJobId(job.id);
-    setError(null);
-    setSuccess(null);
-
-    try {
-      await jobService.archiveJob(job.id);
-      await loadJobs();
-      setSuccess("La changa fue archivada.");
-    } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : "No se pudo archivar la changa.");
-    } finally {
-      setProcessingJobId(null);
-    }
-  };
-
   const isHistoryView = viewMode === "history";
 
   return (
@@ -281,15 +259,6 @@ export const MyJobsScreen = () => {
                 title={processingJobId === job.id ? "Confirmando..." : "Marcar como pagado"}
                 compact
                 onPress={() => void handleMarkJobPaid(job)}
-                disabled={processingJobId !== null}
-              />
-            ) : null}
-            {canArchiveJob(job) ? (
-              <Button
-                title={processingJobId === job.id ? "Archivando..." : "Archivar"}
-                variant="secondary"
-                compact
-                onPress={() => void handleArchiveJob(job)}
                 disabled={processingJobId !== null}
               />
             ) : null}

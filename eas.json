@@ -7,6 +7,12 @@
       "developmentClient": true,
       "distribution": "internal",
       "channel": "development",
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "development",
+        "EXPO_PUBLIC_ENABLE_DEBUG_LOGS": "true",
+        "EXPO_PUBLIC_SHOW_KYC_DEBUG": "false",
+        "EXPO_PUBLIC_DEV_BYPASS_VERIFICATION": "false"
+      },
       "ios": {
         "simulator": false
       },
@@ -15,10 +21,38 @@
       }
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "preview",
+        "EXPO_PUBLIC_ENABLE_DEBUG_LOGS": "false",
+        "EXPO_PUBLIC_SHOW_KYC_DEBUG": "false",
+        "EXPO_PUBLIC_DEV_BYPASS_VERIFICATION": "false",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyBagWr89KWR798Z4bQMJi2HJWfzihosuCc",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "qchanga-fbc0b.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "qchanga-fbc0b",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "qchanga-fbc0b.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "947720061788",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:947720061788:web:14b13e45338c5b47de3799",
+        "EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME": "dxdplzcta",
+        "EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET": "qchanga_workers",
+        "EXPO_PUBLIC_SUMSUB_API_URL": "https://sumsub-backend-production-2117.up.railway.app"
+      },
+      "android": {
+        "buildType": "apk"
+      }
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "production",
+        "EXPO_PUBLIC_ENABLE_DEBUG_LOGS": "false",
+        "EXPO_PUBLIC_SHOW_KYC_DEBUG": "false",
+        "EXPO_PUBLIC_DEV_BYPASS_VERIFICATION": "false"
+      },
+      "android": {
+        "buildType": "app-bundle"
+      }
     }
   },
   "submit": {

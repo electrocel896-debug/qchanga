@@ -1,6 +1,15 @@
 import { PropsWithChildren, ReactNode } from "react";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View, ViewStyle } from "react-native";
+import {
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+  ViewStyle,
+} from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -15,6 +24,8 @@ import { secondaryItalic, typography } from "@/theme/typography";
 type Props = PropsWithChildren<{
   title: string;
   subtitle?: string;
+  mobileTitle?: string;
+  mobileSubtitle?: string;
   scrollable?: boolean;
   hideRolePill?: boolean;
   backgroundColor?: string;
@@ -25,11 +36,14 @@ type Props = PropsWithChildren<{
   compactMobile?: boolean;
   compactMobileOnly?: boolean;
   denseMobile?: boolean;
+  legalHeaderCompactMobile?: boolean;
 }>;
 
 export const Screen = ({
   title,
   subtitle,
+  mobileTitle,
+  mobileSubtitle,
   scrollable = true,
   hideRolePill = false,
   backgroundColor,
@@ -40,19 +54,29 @@ export const Screen = ({
   compactMobile = false,
   compactMobileOnly = false,
   denseMobile = false,
+  legalHeaderCompactMobile = false,
   children,
 }: Props) => {
   const navigation = useNavigation();
+  const { width } = useWindowDimensions();
   const { profile } = useAuth();
   const roleLabel = profile?.role === "admin" ? "Modo admin" : null;
+  const isSmallMobileScreen = Platform.OS !== "web" && width <= 600;
   const useCompactMobile = (compactMobile || compactMobileOnly || denseMobile) && Platform.OS !== "web";
   const useDenseMobile = denseMobile && Platform.OS !== "web";
   const useCompactWeb = compactMobile && Platform.OS === "web";
+  const useLegalHeaderCompactMobile = legalHeaderCompactMobile && isSmallMobileScreen;
+  const displayTitle = isSmallMobileScreen && mobileTitle ? mobileTitle : title;
+  const displaySubtitle = isSmallMobileScreen && mobileSubtitle ? mobileSubtitle : subtitle;
   const defaultHeaderLeft =
     headerLeft ??
     (!hideBackHeader ? (
-      <TouchableOpacity accessibilityLabel="Volver" onPress={() => navigation.goBack()} style={styles.backButton}>
-        <MaterialCommunityIcons name="chevron-left" size={30} color={colors.primary} />
+      <TouchableOpacity
+        accessibilityLabel="Volver"
+        onPress={() => navigation.goBack()}
+        style={[styles.backButton, useLegalHeaderCompactMobile && styles.backButtonLegalCompactMobile]}
+      >
+        <MaterialCommunityIcons name="chevron-left" size={useLegalHeaderCompactMobile ? 26 : 30} color={colors.primary} />
       </TouchableOpacity>
     ) : null);
 
@@ -72,6 +96,7 @@ export const Screen = ({
           styles.header,
           useCompactMobile && styles.headerCompactMobile,
           useDenseMobile && styles.headerDenseMobile,
+          useLegalHeaderCompactMobile && styles.headerLegalCompactMobile,
           useCompactWeb && styles.headerCompactWeb,
           stickyHeader && Platform.OS === "web" && styles.headerStickyWeb,
           glassSurface,
@@ -90,23 +115,26 @@ export const Screen = ({
               styles.title,
               useCompactMobile && styles.titleCompactMobile,
               useDenseMobile && styles.titleDenseMobile,
+              useLegalHeaderCompactMobile && styles.titleLegalCompactMobile,
               useCompactWeb && styles.titleCompactWeb,
             ]}
+            numberOfLines={useLegalHeaderCompactMobile ? 2 : undefined}
           >
-            {title}
+            {displayTitle}
           </Text>
           {profile ? <NotificationBell /> : null}
         </View>
-        {subtitle ? (
+        {displaySubtitle ? (
           <Text
             style={[
               styles.subtitle,
               useCompactMobile && styles.subtitleCompactMobile,
               useDenseMobile && styles.subtitleDenseMobile,
+              useLegalHeaderCompactMobile && styles.subtitleLegalCompactMobile,
             ]}
-            numberOfLines={useCompactMobile ? 1 : undefined}
+            numberOfLines={useLegalHeaderCompactMobile ? 2 : useCompactMobile ? 1 : undefined}
           >
-            {subtitle}
+            {displaySubtitle}
           </Text>
         ) : null}
       </View>
@@ -216,6 +244,11 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     gap: 0,
   },
+  headerLegalCompactMobile: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
+    gap: 3,
+  },
   headerCompactWeb: {
     borderRadius: 28,
     paddingHorizontal: spacing.lg,
@@ -260,6 +293,10 @@ const styles = StyleSheet.create({
     fontSize: 21,
     lineHeight: 25,
   },
+  titleLegalCompactMobile: {
+    fontSize: 20,
+    lineHeight: 24,
+  },
   titleCompactWeb: {
     fontSize: 28,
     lineHeight: 34,
@@ -286,6 +323,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 15,
   },
+  subtitleLegalCompactMobile: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
   backButton: {
     width: 44,
     height: 44,
@@ -303,6 +344,11 @@ const styles = StyleSheet.create({
       height: 8,
     },
     elevation: 8,
+  },
+  backButtonLegalCompactMobile: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
   },
 });
 

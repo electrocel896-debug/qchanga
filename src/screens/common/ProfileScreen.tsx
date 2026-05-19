@@ -6,6 +6,7 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, Vi
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { NotificationBell } from "@/components/NotificationBell";
+import { ProfileAvatar } from "@/components/common/ProfileAvatar";
 import { AppBackground } from "@/components/ui/AppBackground";
 import { Button } from "@/components/ui/Button";
 import { PremiumDialog } from "@/components/ui/PremiumDialog";
@@ -23,9 +24,9 @@ import { colors } from "@/theme/colors";
 import { darkGlassCard, glassSurface, premiumContainer, webGradientBackground, webPremiumShadow } from "@/theme/premium";
 import { spacing } from "@/theme/spacing";
 import { secondaryItalic } from "@/theme/typography";
-import { Review } from "@/types/entities";
+import { Review, UserProfile } from "@/types/entities";
 import { SharedProfileNavigationProp } from "@/types/navigation";
-import { getInitials } from "@/utils/getInitials";
+import { hasVerifiedIdentityPhoto } from "@/utils/profileAvatar";
 
 const isWeb = Platform.OS === "web";
 const findAppModeNavigation = (navigation: SharedProfileNavigationProp) => {
@@ -80,6 +81,7 @@ export const ProfileScreen = () => {
   const navigation = useNavigation<SharedProfileNavigationProp>();
   const { firebaseUser, profile, logout, isSubmitting, refreshProfile } = useAuth();
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [reviewerProfiles, setReviewerProfiles] = useState<Record<string, UserProfile | null>>({});
   const [reviewsLoading, setReviewsLoading] = useState(true);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
   const [isEditInfoOpen, setIsEditInfoOpen] = useState(false);
@@ -99,6 +101,7 @@ export const ProfileScreen = () => {
   const [profileUpdateSuccess, setProfileUpdateSuccess] = useState<string | null>(null);
   const [isDeleteReasonOpen, setIsDeleteReasonOpen] = useState(false);
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
   const [deleteReason, setDeleteReason] = useState("");
   const [deleteReasonDetail, setDeleteReasonDetail] = useState("");
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
@@ -190,14 +193,6 @@ export const ProfileScreen = () => {
     }, [navigation, profile?.role]),
   );
 
-  const handleLogout = async () => {
-    try {
-      await logout();
-    } catch {
-      return;
-    }
-  };
-
   const navigateToModeSelection = () => {
     const appModeNavigation = findAppModeNavigation(navigation);
 
@@ -216,6 +211,14 @@ export const ProfileScreen = () => {
 
   const handleEditInformationPress = () => {
     openEditInfo();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      return;
+    }
   };
 
   const navigateToSupport = () => {
@@ -346,10 +349,10 @@ export const ProfileScreen = () => {
     profile?.phone?.trim() ||
     [profile?.phoneCountryCode, profile?.phoneLocal].filter(Boolean).join(" ").trim() ||
     "";
-  const initials = getInitials(displayName);
   const isOwnProfile = Boolean(profile?.id && firebaseUser?.uid && profile.id === firebaseUser.uid);
   const zoneLabel = profile?.city?.trim() || "Zona no cargada";
   const isVerifiedAccount = profile?.verificationStatus === "approved" && profile?.isIdentityVerified === true;
+  const hasVerifiedPhoto = hasVerifiedIdentityPhoto(profile);
   const isIdentityLocked =
     profile?.role === "worker" ||
     profile?.verificationStatus === "approved" ||
@@ -384,6 +387,42 @@ export const ProfileScreen = () => {
     .filter((review) => review.comment?.trim())
     .sort((left, right) => String(right.createdAt ?? "").localeCompare(String(left.createdAt ?? "")))
     .slice(0, 3);
+  useEffect(() => {
+    let mounted = true;
+    const missingReviewerIds = latestReviews
+      .map((review) => review.fromUserId)
+      .filter((reviewerId) => reviewerId && typeof reviewerProfiles[reviewerId] === "undefined");
+
+    if (missingReviewerIds.length === 0) {
+      return () => {
+        mounted = false;
+      };
+    }
+
+    void Promise.all(
+      Array.from(new Set(missingReviewerIds)).map(async (reviewerId) => {
+        try {
+          const reviewerProfile = await userService.getPublicProfile(reviewerId);
+          return [reviewerId, reviewerProfile] as const;
+        } catch {
+          return [reviewerId, null] as const;
+        }
+      }),
+    ).then((loadedProfiles) => {
+      if (!mounted) {
+        return;
+      }
+
+      setReviewerProfiles((current) => ({
+        ...current,
+        ...Object.fromEntries(loadedProfiles),
+      }));
+    });
+
+    return () => {
+      mounted = false;
+    };
+  }, [latestReviews, reviewerProfiles]);
   const editInfoModal = (
     <Modal transparent visible={isEditInfoOpen} animationType="fade" onRequestClose={() => setIsEditInfoOpen(false)}>
       <Pressable style={styles.editModalBackdrop} onPress={() => setIsEditInfoOpen(false)}>
@@ -645,6 +684,17 @@ export const ProfileScreen = () => {
       onClose={() => setFeedbackDialog(null)}
     />
   );
+  const logoutConfirmDialog = (
+    <PremiumDialog
+      visible={isLogoutConfirmOpen}
+      title="Cerrar sesión"
+      message="¿Querés cerrar sesión?"
+      confirmLabel="Confirmar"
+      cancelLabel="Cancelar"
+      onClose={() => setIsLogoutConfirmOpen(false)}
+      onConfirm={() => void handleLogout()}
+    />
+  );
   if (isWeb) {
     return (
       <SafeAreaView style={styles.webSafeArea}>
@@ -668,12 +718,11 @@ export const ProfileScreen = () => {
 
           <View style={[styles.webCard, styles.webProfileCard]}>
             <View style={styles.webProfileInfo}>
-              <View style={styles.avatarCircle}>
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
+              <ProfileAvatar profile={profile} name={displayName} size={isWeb ? 64 : 58} />
               <View style={styles.webProfileText}>
                 <Text style={styles.webName}>{profile?.fullName || "Sin nombre cargado"}</Text>
                 <Text style={styles.webProfileMeta}>{zoneLabel}</Text>
+                {hasVerifiedPhoto ? <Text style={styles.verifiedPhotoLabel}>Foto verificada por identidad</Text> : null}
               </View>
             </View>
           </View>
@@ -710,7 +759,7 @@ export const ProfileScreen = () => {
               {!reviewsLoading && !hasReputationError && latestReviews.length > 0 ? (
                 <View style={styles.reviewList}>
                   {latestReviews.map((review) => (
-                    <ReviewPreview key={review.id} review={review} />
+                    <ReviewPreview key={review.id} review={review} reviewerProfile={reviewerProfiles[review.fromUserId]} />
                   ))}
                 </View>
               ) : null}
@@ -740,7 +789,6 @@ export const ProfileScreen = () => {
               </View>
             </View>
           </View>
-
           <View style={styles.accountSection}>
             <Pressable
               accessibilityRole="button"
@@ -752,7 +800,7 @@ export const ProfileScreen = () => {
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              onPress={() => void handleLogout()}
+              onPress={() => setIsLogoutConfirmOpen(true)}
               disabled={isSubmitting}
               style={({ pressed }) => [
                 styles.accountActionItem,
@@ -768,6 +816,7 @@ export const ProfileScreen = () => {
         {editInfoModal}
         {phoneCountryModal}
         {accountDeleteModals}
+        {logoutConfirmDialog}
         {feedbackDialogModal}
       </SafeAreaView>
     );
@@ -795,12 +844,11 @@ export const ProfileScreen = () => {
 
       <View style={[styles.mobileCard, styles.mobileProfileCard]}>
         <View style={styles.header}>
-          <View style={styles.avatarCircle}>
-            <Text style={styles.avatarText}>{initials}</Text>
-          </View>
+          <ProfileAvatar profile={profile} name={displayName} size={58} />
           <View style={styles.headerContent}>
             <Text style={styles.name}>{profile?.fullName || "Sin nombre cargado"}</Text>
             <Text style={styles.meta}>{zoneLabel}</Text>
+            {hasVerifiedPhoto ? <Text style={styles.verifiedPhotoLabel}>Foto verificada por identidad</Text> : null}
           </View>
         </View>
       </View>
@@ -832,7 +880,7 @@ export const ProfileScreen = () => {
           {!reviewsLoading && !hasReputationError && latestReviews.length > 0 ? (
             <View style={styles.reviewList}>
               {latestReviews.map((review) => (
-                <ReviewPreview key={review.id} review={review} />
+                <ReviewPreview key={review.id} review={review} reviewerProfile={reviewerProfiles[review.fromUserId]} />
               ))}
             </View>
           ) : null}
@@ -859,7 +907,6 @@ export const ProfileScreen = () => {
           {profile?.bio ? <ProfileRow label="Descripción" value={profile.bio} /> : null}
         </View>
       </View>
-
       <View style={styles.accountSection}>
         <Pressable
           accessibilityRole="button"
@@ -871,7 +918,7 @@ export const ProfileScreen = () => {
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          onPress={() => void handleLogout()}
+          onPress={() => setIsLogoutConfirmOpen(true)}
           disabled={isSubmitting}
           style={({ pressed }) => [
             styles.accountActionItem,
@@ -887,6 +934,7 @@ export const ProfileScreen = () => {
       {editInfoModal}
       {phoneCountryModal}
       {accountDeleteModals}
+      {logoutConfirmDialog}
       {feedbackDialogModal}
     </SafeAreaView>
   );
@@ -903,16 +951,14 @@ const ProfileRow = ({ label, value }: { label: string; value?: string }) => {
   );
 };
 
-const ReviewPreview = ({ review }: { review: Review }) => {
-  const reviewerLabel = review.reviewerRole === "client" ? "Solicitante" : "Changero";
+const ReviewPreview = ({ review, reviewerProfile }: { review: Review; reviewerProfile?: UserProfile | null }) => {
+  const reviewerLabel = reviewerProfile?.fullName?.trim() || (review.reviewerRole === "client" ? "Solicitante" : "Changero");
   const comment = review.comment.trim();
 
   return (
     <View style={styles.reviewPreview}>
       <View style={styles.reviewPreviewHeader}>
-        <View style={styles.reviewAvatar}>
-          <Text style={styles.reviewAvatarText}>{reviewerLabel.charAt(0)}</Text>
-        </View>
+        <ProfileAvatar profile={reviewerProfile} name={reviewerLabel} size={36} />
         <View style={styles.reviewPreviewTitleBlock}>
           <Text style={styles.reviewReviewer}>{reviewerLabel}</Text>
           <View style={styles.reviewStarsRow}>
@@ -1306,42 +1352,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
   },
-  accountSection: {
-    marginTop: 0,
-    gap: 8,
-  },
-  accountActionItem: {
-    minHeight: 48,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "rgba(255,255,255,0.88)",
-    borderWidth: 1,
-    borderColor: "rgba(18,59,122,0.10)",
-    shadowColor: "#0B1F44",
-    shadowOpacity: 0.16,
-    shadowRadius: 24,
-    shadowOffset: {
-      width: 0,
-      height: 8,
-    },
-    elevation: 6,
-    ...webPremiumShadow,
-  },
-  accountActionText: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: "800",
-    lineHeight: 18,
-  },
-  accountActionChevron: {
-    color: colors.mutedText,
-    fontSize: 18,
-    fontWeight: "500",
-    lineHeight: 20,
-  },
   webPressed: {
     opacity: 0.82,
   },
@@ -1500,6 +1510,36 @@ const styles = StyleSheet.create({
     color: colors.mutedText,
     fontSize: 11,
     fontWeight: "700",
+  },
+  accountSection: {
+    marginTop: 0,
+    gap: 8,
+  },
+  accountActionItem: {
+    minHeight: 48,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "rgba(255,255,255,0.88)",
+    borderWidth: 1,
+    borderColor: "rgba(18,59,122,0.10)",
+    shadowColor: "#0B1F44",
+    shadowOpacity: 0.16,
+    shadowRadius: 24,
+    shadowOffset: {
+      width: 0,
+      height: 8,
+    },
+    elevation: 6,
+    ...webPremiumShadow,
+  },
+  accountActionText: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: "800",
+    lineHeight: 18,
   },
   lockedFieldValue: {
     color: colors.text,
@@ -1801,6 +1841,12 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     fontSize: 13,
     lineHeight: 17,
+  },
+  verifiedPhotoLabel: {
+    color: colors.primaryBlue,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "800",
   },
   reviewItem: {
     borderTopWidth: 1,

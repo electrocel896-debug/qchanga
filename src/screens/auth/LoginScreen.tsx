@@ -1,4 +1,4 @@
-import { KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useEffect, useState } from "react";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
@@ -18,6 +18,7 @@ import { rememberedLogin } from "@/utils/rememberedLogin";
 import { LoginFormValues, loginSchema } from "@/validation/auth.schemas";
 
 const DNI_NOT_VERIFIED_MESSAGE = "Debes verificar tu cuenta para ingresar con DNI. Ingresa con tu email.";
+const logoSource = require("../../../assets/logo-circle.png");
 
 export const LoginScreen = () => {
   const navigation = useNavigation<NativeStackNavigationProp<AuthStackParamList>>();
@@ -83,7 +84,7 @@ export const LoginScreen = () => {
       >
         <ScrollView contentContainerStyle={styles.screenContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={[styles.card, Platform.OS === "web" && styles.webCard, Platform.OS === "web" && glassSurface, Platform.OS === "web" && webPremiumShadow]}>
-          <Text style={styles.brand}>Q´CHANGA</Text>
+          <Image source={logoSource} style={styles.logo} />
           <Text style={styles.title}>Iniciar sesión</Text>
           <Text style={styles.subtitle}>Entra a tu cuenta con la misma experiencia clara, rapida y premium.</Text>
 
@@ -179,7 +180,7 @@ const styles = StyleSheet.create({
     paddingVertical: Platform.OS === "web" ? 22 : 0,
     backgroundColor: "transparent",
     borderWidth: 0,
-    gap: 18,
+    gap: 16,
   },
   webCard: {
     borderRadius: 28,
@@ -199,6 +200,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "900",
     textAlign: "center",
+  },
+  logo: {
+    width: 140,
+    height: 140,
+    alignSelf: "center",
+    resizeMode: "contain",
   },
   title: {
     color: colors.primary,

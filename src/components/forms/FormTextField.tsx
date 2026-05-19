@@ -13,6 +13,8 @@ type Props<T extends FieldValues> = {
   keyboardType?: KeyboardTypeOptions;
   inverse?: boolean;
   compact?: boolean;
+  passwordVisible?: boolean;
+  onTogglePasswordVisible?: () => void;
 };
 
 export const FormTextField = <T extends FieldValues>({
@@ -25,6 +27,8 @@ export const FormTextField = <T extends FieldValues>({
   keyboardType,
   inverse,
   compact,
+  passwordVisible,
+  onTogglePasswordVisible,
 }: Props<T>) => {
   return (
     <Controller
@@ -42,6 +46,8 @@ export const FormTextField = <T extends FieldValues>({
           keyboardType={keyboardType}
           inverse={inverse}
           compact={compact}
+          passwordVisible={passwordVisible}
+          onTogglePasswordVisible={onTogglePasswordVisible}
         />
       )}
     />

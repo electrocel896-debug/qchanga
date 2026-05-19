@@ -28,6 +28,9 @@ type RegisterInput = {
   password: string;
   termsAccepted?: boolean;
   termsVersion?: string;
+  privacyAccepted?: boolean;
+  privacyVersion?: string;
+  legalAcceptedAt?: string | null;
 };
 
 const mapAuthError = (error: unknown) => {
@@ -147,6 +150,9 @@ export const authService = {
     password,
     termsAccepted,
     termsVersion,
+    privacyAccepted,
+    privacyVersion,
+    legalAcceptedAt,
   }: RegisterInput) {
     const normalizedEmail = email.trim().toLowerCase();
     const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
@@ -187,8 +193,12 @@ export const authService = {
           address: address.trim(),
           dni: dni.trim(),
           termsAccepted,
-          termsAcceptedAt: termsAccepted ? new Date().toISOString() : null,
+          termsAcceptedAt: termsAccepted ? legalAcceptedAt ?? new Date().toISOString() : null,
           termsVersion,
+          privacyAccepted,
+          privacyAcceptedAt: privacyAccepted ? legalAcceptedAt ?? new Date().toISOString() : null,
+          privacyVersion,
+          legalAcceptedAt,
         });
       } catch (profileError) {
         console.error("[REGISTER] writing profile documents failed", profileError);

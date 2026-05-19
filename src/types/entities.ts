@@ -42,6 +42,10 @@ export interface UserProfile {
   age: number | null;
   gender: string;
   profilePhotoUrl: string;
+  profilePhotoURL?: string;
+  photoURL?: string;
+  verifiedSelfieUrl?: string;
+  avatarSource?: "kyc_selfie" | "user_upload" | "default" | null;
   dniPhotoUrl: string;
   dniFrontUrl?: string;
   dniBackPhotoUrl: string;
@@ -54,6 +58,10 @@ export interface UserProfile {
   termsAccepted?: boolean;
   termsAcceptedAt?: string | null;
   termsVersion?: string | null;
+  privacyAccepted?: boolean;
+  privacyAcceptedAt?: string | null;
+  privacyVersion?: string | null;
+  legalAcceptedAt?: string | null;
   deletedAt?: string | null;
   deleteReason?: string | null;
   deleteReasonDetail?: string | null;
@@ -69,6 +77,14 @@ export interface UserProfile {
   averageRating?: number;
   ratingsCount?: number;
   reviewsCount?: number;
+  workerTotalEarned?: number;
+  workerWorkedMinutes?: number;
+  workerCompletedJobsCount?: number;
+  workerAverageRating?: number | null;
+  workerReviewsCount?: number;
+  workerFulfillmentRate?: number | null;
+  workerLastJobTitle?: string | null;
+  workerLastJobDate?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -98,6 +114,9 @@ export interface Job {
   paymentMethod: PaymentMethod;
   paymentStatus: JobPaymentStatus;
   paymentPreferenceId: string | null;
+  paymentSummary?: {
+    totalAmount?: number | null;
+  } | null;
   paidAt?: string | null;
   paymentConfirmedAt?: string | null;
   scheduledDate: string;

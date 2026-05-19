@@ -4,8 +4,9 @@ import { NativeStackNavigationProp, NativeStackScreenProps } from "@react-naviga
 export type AuthStackParamList = {
   Splash: undefined;
   Login: undefined;
-  Register: { termsAccepted?: boolean } | undefined;
+  Register: { legalAccepted?: boolean; legalAcceptedAt?: string } | undefined;
   Terms: { fromRegister?: boolean } | undefined;
+  Privacy: undefined;
 };
 
 export type AppModeStackParamList = {
@@ -21,6 +22,7 @@ export type ClientStackParamList = {
   CreateJob: undefined;
   MyJobs: undefined;
   Profile: undefined;
+  Settings: undefined;
   Notifications: undefined;
   JobDetail: { jobId: string };
   ClientJobHistory: undefined;
@@ -29,6 +31,10 @@ export type ClientStackParamList = {
   RateWorker: { jobId: string; workerId: string };
   JobChat: { jobId: string; chatId?: string };
   EditProfile: undefined;
+  WorkerVerification: undefined;
+  Terms: { fromRegister?: boolean } | undefined;
+  Privacy: undefined;
+  DeleteAccount: undefined;
   Support: undefined;
   SupportHelpSuggestions: undefined;
   SupportReports: undefined;
@@ -42,6 +48,7 @@ export type WorkerStackParamList = {
   AssignedJobs: undefined;
   Notifications: undefined;
   Profile: undefined;
+  Settings: undefined;
   WorkerJobDetail: { jobId: string };
   JobRadar: undefined;
   MyApplications: undefined;
@@ -49,6 +56,9 @@ export type WorkerStackParamList = {
   RateClient: { jobId: string; clientId: string };
   JobChat: { jobId: string; chatId?: string };
   EditProfile: undefined;
+  Terms: { fromRegister?: boolean } | undefined;
+  Privacy: undefined;
+  DeleteAccount: undefined;
   Support: undefined;
   SupportHelpSuggestions: undefined;
   SupportReports: undefined;
@@ -89,6 +99,8 @@ export type SharedProfileNavigationProp = NavigationProp<
   ParamListBase & {
     EditProfile: undefined;
     WorkerVerification: undefined;
+    Settings: undefined;
+    Terms: { fromRegister?: boolean } | undefined;
     Support: undefined;
   }
 >;

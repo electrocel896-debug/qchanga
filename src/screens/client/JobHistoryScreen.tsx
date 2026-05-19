@@ -19,10 +19,6 @@ import { Job } from "@/types/entities";
 import { ClientStackScreenProps } from "@/types/navigation";
 
 const getHistoryStatusLabel = (job: Job) => {
-  if (job.archived) {
-    return "Archivada";
-  }
-
   if (job.paymentStatus === "paid" && isJobPaymentDue(job)) {
     return "Pagada";
   }
@@ -75,7 +71,6 @@ export const ClientJobHistoryScreen = () => {
       setError(null);
       const nextJobs = await jobService.listJobsByClient(profile.id, {
         scope: "history",
-        includeArchived: true,
       });
       setJobs(nextJobs);
     } catch (nextError) {
@@ -95,7 +90,7 @@ export const ClientJobHistoryScreen = () => {
   return (
     <Screen
       title="Historial de changas"
-      subtitle="Una vista ordenada de tus changas finalizadas, pagadas, canceladas y archivadas."
+      subtitle="Una vista ordenada de tus changas finalizadas, pagadas y canceladas."
     >
       <View style={[styles.historyHero, glassSurface, webPremiumShadow]}>
         <View style={styles.heroIcon}>
@@ -114,7 +109,7 @@ export const ClientJobHistoryScreen = () => {
         <EmptyState
           icon="clipboard-text-clock-outline"
           title="Sin historial"
-          description="Cuando una changa finalice, se pague, se cancele o se archive, aparecerá acá."
+          description="Cuando una changa finalice, se pague o se cancele, aparecerá acá."
         />
       ) : null}
       {jobs.map((job) => {

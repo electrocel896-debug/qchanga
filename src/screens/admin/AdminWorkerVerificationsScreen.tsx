@@ -154,6 +154,7 @@ export const AdminWorkerVerificationsScreen = () => {
       const batch = writeBatch(db);
       const approvedAt = status === "approved" ? serverTimestamp() : null;
       const rejectionReason = status === "rejected" ? reason?.trim() ?? "" : null;
+      const verifiedSelfieUrl = status === "approved" ? item.selfieImage.trim() : "";
 
       batch.update(doc(db, "worker_verifications", item.id), {
         status,
@@ -172,6 +173,15 @@ export const AdminWorkerVerificationsScreen = () => {
         canPostJobs: status === "approved",
         kycStatus: status,
         kycProvider: "manual",
+        ...(status === "approved" && verifiedSelfieUrl
+          ? {
+              verifiedSelfieUrl,
+              profilePhotoUrl: verifiedSelfieUrl,
+              profilePhotoURL: verifiedSelfieUrl,
+              photoURL: verifiedSelfieUrl,
+              avatarSource: "kyc_selfie",
+            }
+          : {}),
         verifiedAt: approvedAt,
         approvedAt,
         rejectionReason,
@@ -179,6 +189,17 @@ export const AdminWorkerVerificationsScreen = () => {
         reviewedBy: reviewerId,
         updatedAt: serverTimestamp(),
       });
+
+      if (status === "approved" && verifiedSelfieUrl) {
+        batch.set(doc(db, "publicProfiles", item.userId), {
+          profilePhotoUrl: verifiedSelfieUrl,
+          profilePhotoURL: verifiedSelfieUrl,
+          photoURL: verifiedSelfieUrl,
+          verifiedSelfieUrl,
+          avatarSource: "kyc_selfie",
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
+      }
 
       await batch.commit();
 

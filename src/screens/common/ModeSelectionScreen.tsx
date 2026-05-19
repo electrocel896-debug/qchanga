@@ -1,6 +1,6 @@
 ﻿import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { StatusBar } from "expo-status-bar";
-import { useNavigation } from "@react-navigation/native";
+import { CommonActions, useNavigation } from "@react-navigation/native";
 import { useState } from "react";
 import { Modal, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,6 +13,7 @@ import { userService } from "@/services/userService";
 import { colors } from "@/theme/colors";
 import { cardFloating, glassSurface, webPremiumShadow, webStrongShadow } from "@/theme/premium";
 import { AppModeNavigationProp } from "@/types/navigation";
+import { debugError, debugLog } from "@/utils/debug";
 
 const noTranslateProps = { className: "notranslate", translate: "no" } as any;
 const isWeb = Platform.OS === "web";
@@ -28,6 +29,10 @@ export const ModeSelectionScreen = () => {
   const workerCanApply = profile?.verificationStatus === "approved" && profile.canWork && profile.isIdentityVerified;
   const workerVerificationMessage =
     "Para postularte a una changa necesitás completar tu perfil y enviar tu verificación. Te vamos a pedir DNI, fecha de nacimiento, fotos del DNI, una selfie y tu consentimiento de revisión.";
+  const workerJobsDestination = {
+    root: "WorkerFlow",
+    screen: "AvailableJobs",
+  } as const;
 
   const selectRole = async (role: "client" | "worker") => {
     if (!profile?.id) {
@@ -49,7 +54,57 @@ export const ModeSelectionScreen = () => {
       return;
     }
 
-    navigation.navigate("WorkerFlow", { screen: "WorkerHome" });
+    navigation.navigate("WorkerFlow", { screen: "AvailableJobs" });
+  };
+
+  const navigateToWorkerJobs = async () => {
+    debugLog("modeSelection", "postularse pressed", {
+      platform: Platform.OS,
+      userId: profile?.id ?? null,
+      currentRole: profile?.role ?? null,
+      workerCanApply,
+    });
+    debugLog("modeSelection", "ruta destino", workerJobsDestination);
+
+    try {
+      if (!profile?.id) {
+        debugLog("modeSelection", "resultado navegación", {
+          status: "blocked",
+          reason: "missing-profile-id",
+        });
+        return;
+      }
+
+      if (profile.role !== "worker") {
+        await userService.updateRole(profile.id, "worker");
+        await refreshProfile(profile.id);
+      }
+
+      if (!workerCanApply) {
+        setShowWorkerVerificationPrompt(true);
+        debugLog("modeSelection", "resultado navegación", {
+          status: "blocked",
+          reason: "worker-verification-required",
+        });
+        return;
+      }
+
+      navigation.dispatch(
+        CommonActions.navigate({
+          name: workerJobsDestination.root,
+          params: { screen: workerJobsDestination.screen },
+        }),
+      );
+      debugLog("modeSelection", "resultado navegación", {
+        status: "dispatched",
+        destination: workerJobsDestination,
+      });
+    } catch (error) {
+      debugError("modeSelection", "resultado navegación", error, {
+        status: "failed",
+        destination: workerJobsDestination,
+      });
+    }
   };
 
   const navigateToProfile = () => {
@@ -63,6 +118,11 @@ export const ModeSelectionScreen = () => {
 
   const navigateToMyJobs = async () => {
     if (!profile?.id) {
+      return;
+    }
+
+    if (profile.role === "worker") {
+      navigation.navigate("WorkerFlow", { screen: "AssignedJobs" });
       return;
     }
 
@@ -188,7 +248,7 @@ export const ModeSelectionScreen = () => {
               </Text>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => void selectRole("worker")}
+                onPress={() => void navigateToWorkerJobs()}
                 style={({ pressed }) => [styles.workerButton, pressed && styles.buttonPressed]}
               >
                 <Text {...noTranslateProps} accessibilityLanguage="es-AR" style={styles.primaryButtonText}>
@@ -220,7 +280,7 @@ export const ModeSelectionScreen = () => {
                     Mis changas
                   </Text>
                   <Text {...noTranslateProps} accessibilityLanguage="es-AR" style={styles.quickAccessHint}>
-                    Gestioná tus publicaciones
+                    Gestioná tus tareas
                   </Text>
                 </View>
               </Pressable>

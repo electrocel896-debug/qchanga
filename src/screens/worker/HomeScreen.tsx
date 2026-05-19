@@ -80,6 +80,12 @@ export const WorkerHomeScreen = () => {
       ) : null}
       <View style={styles.actionGrid}>
         <Card style={styles.actionCard}>
+          <Text style={styles.cardEyebrow}>Mis changas</Text>
+          <Text style={styles.actionTitle}>Actuales e historial</Text>
+          <Text style={styles.actionText}>Revisá asignadas, en curso, finalizadas y pagadas.</Text>
+          <Button title="Ver mis changas" variant="secondary" compact onPress={() => navigation.navigate("AssignedJobs")} />
+        </Card>
+        <Card style={styles.actionCard}>
           <Text style={styles.cardEyebrow}>Postulaciones</Text>
           <Text style={styles.actionTitle}>Seguimiento</Text>
           <Text style={styles.actionText}>Revisá el estado de cada postulación enviada.</Text>

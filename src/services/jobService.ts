@@ -109,6 +109,12 @@ const mapJob = (snapshot: QueryDocumentSnapshot<DocumentData> | DocumentData, id
     paymentMethod: data.paymentMethod ?? "to_agree",
     paymentStatus: data.paymentStatus ?? "pending",
     paymentPreferenceId: data.paymentPreferenceId ?? null,
+    paymentSummary:
+      data.paymentSummary && typeof data.paymentSummary === "object"
+        ? {
+            totalAmount: typeof data.paymentSummary.totalAmount === "number" ? data.paymentSummary.totalAmount : null,
+          }
+        : null,
     paidAt: data.paidAt?.toDate?.()?.toISOString?.() ?? null,
     paymentConfirmedAt: data.paymentConfirmedAt?.toDate?.()?.toISOString?.() ?? null,
     scheduledDate: data.scheduledDate ?? "",
@@ -116,7 +122,7 @@ const mapJob = (snapshot: QueryDocumentSnapshot<DocumentData> | DocumentData, id
       ? data.images.filter((item: unknown) => typeof item === "string")
       : [],
     status: data.status ?? "open",
-    selectedWorkerId: data.selectedWorkerId ?? data.activeWorkerId ?? null,
+    selectedWorkerId: data.selectedWorkerId ?? data.assignedWorkerId ?? data.activeWorkerId ?? null,
     applicantsCount: typeof data.applicantsCount === "number" ? data.applicantsCount : 0,
     startedAt: data.startedAt?.toDate?.()?.toISOString?.() ?? null,
     completedAt: data.completedAt?.toDate?.()?.toISOString?.() ?? null,
@@ -207,8 +213,6 @@ const filterJobsByClientScope = (
   }
 };
 
-const canArchiveJob = (job: Job) => isHistoryClientJob(job);
-
 const migrateLegacyWorkerAssignment = async (jobId: string, data: DocumentData) => {
   const legacyWorkerId = typeof data.activeWorkerId === "string" ? data.activeWorkerId : null;
   const selectedWorkerId = typeof data.selectedWorkerId === "string" ? data.selectedWorkerId : null;
@@ -217,11 +221,16 @@ const migrateLegacyWorkerAssignment = async (jobId: string, data: DocumentData) 
     return;
   }
 
-  await updateDoc(doc(db, "jobs", jobId), {
-    selectedWorkerId: legacyWorkerId,
-    activeWorkerId: deleteField(),
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await updateDoc(doc(db, "jobs", jobId), {
+      selectedWorkerId: legacyWorkerId,
+      activeWorkerId: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    debugError("jobService", "migrateLegacyWorkerAssignment:skipped", error, { jobId });
+    return;
+  }
 
   console.log("[DEBUG job]", {
     id: jobId,
@@ -620,58 +629,26 @@ export const jobService = {
     }
   },
 
-  async archiveJob(jobId: string) {
-    try {
-      const actorUserId = auth.currentUser?.uid;
-
-      if (!actorUserId) {
-        throw new Error("No hay una sesi valida para archivar la changa.");
-      }
-
-      const job = await this.getJob(jobId);
-
-      if (!job) {
-        throw new Error("La changa solicitada no existe.");
-      }
-
-      if (job.clientId !== actorUserId) {
-        throw new Error("Solo el solicitante creador puede archivar esta changa.");
-      }
-
-      if (!canArchiveJob(job)) {
-        throw new Error("Solo se pueden archivar changas finalizadas, pagadas o canceladas.");
-      }
-
-      await updateDoc(doc(db, "jobs", jobId), {
-        archived: true,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      debugError("jobService", "archiveJob:failed", error, { jobId });
-      if (error instanceof Error && !(error instanceof FirebaseError)) {
-        throw error;
-      }
-      throw new Error(mapJobError(error));
-    }
-  },
-
   async listJobsBySelectedWorker(workerId: string) {
     try {
-      const [selectedSnapshot, legacySnapshot] = await Promise.all([
+      const [selectedSnapshot, assignedSnapshot, legacySnapshot] = await Promise.all([
         getDocs(query(collection(db, "jobs"), where("selectedWorkerId", "==", workerId))),
+        getDocs(query(collection(db, "jobs"), where("assignedWorkerId", "==", workerId))),
         getDocs(query(collection(db, "jobs"), where("activeWorkerId", "==", workerId))),
       ]);
       await Promise.all([
         ...selectedSnapshot.docs.map((item) => migrateLegacyWorkerAssignment(item.id, item.data())),
+        ...assignedSnapshot.docs.map((item) => migrateLegacyWorkerAssignment(item.id, item.data())),
         ...legacySnapshot.docs.map((item) => migrateLegacyWorkerAssignment(item.id, item.data())),
       ]);
-      const assignedStatuses: JobStatus[] = ["assigned", "in_progress", "completed"];
+      const assignedStatuses = ["assigned", "in_progress", "completed", "paid", "cancelled"];
       const mergedDocs = new Map<string, QueryDocumentSnapshot<DocumentData> | DocumentData>();
       selectedSnapshot.docs.forEach((item) => mergedDocs.set(item.id, item));
+      assignedSnapshot.docs.forEach((item) => mergedDocs.set(item.id, item));
       legacySnapshot.docs.forEach((item) => mergedDocs.set(item.id, item));
       const jobs = [...mergedDocs.entries()]
         .map(([id, item]) => mapJob(item, id))
-        .filter((job) => assignedStatuses.includes(job.status));
+        .filter((job) => assignedStatuses.includes(job.status) || job.paymentStatus === "paid");
 
       return sortJobsByDate(jobs);
     } catch (error) {
@@ -853,7 +830,6 @@ export const jobService = {
 
       batch.update(doc(db, "jobs", jobId), {
         status: "cancelled",
-        selectedWorkerId: null,
         activeWorkerId: deleteField(),
         applicantsCount: 0,
         cancelledAt: serverTimestamp(),

@@ -5,6 +5,15 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { RootNavigator } from "@/navigation/RootNavigator";
 import { AuthProvider } from "@/store/auth";
 import { colors } from "@/theme/colors";
+import { appConfig } from "@/config/env";
+
+if (appConfig.isProduction) {
+  console.log = () => undefined;
+  console.info = () => undefined;
+  console.debug = () => undefined;
+  console.warn = () => undefined;
+  console.error = () => undefined;
+}
 
 const appTheme = {
   ...DefaultTheme,
@@ -17,8 +26,6 @@ const appTheme = {
     border: colors.border,
   },
 };
-
-console.log("[QCHANGA:env]", process.env.EXPO_PUBLIC_SUMSUB_DEV_API_URL);
 
 export default function App() {
   return (

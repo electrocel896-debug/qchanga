@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { DEV_BYPASS_VERIFICATION } from "@/config/dev";
+import { appConfig } from "@/config/env";
 import { useAuth } from "@/hooks/useAuth";
 import {
   WorkerVerificationAccess,
@@ -39,15 +39,15 @@ export const useWorkerVerification = (): WorkerVerificationState => {
   const userId = profile?.id ?? firebaseUser?.uid ?? null;
   const [verification, setVerification] = useState<WorkerVerificationRecord | null>(null);
   const [access, setAccess] = useState<WorkerVerificationAccess>(
-    DEV_BYPASS_VERIFICATION ? devBypassAccess : defaultAccess,
+    appConfig.devBypassVerification ? devBypassAccess : defaultAccess,
   );
-  const [loading, setLoading] = useState(DEV_BYPASS_VERIFICATION ? false : Boolean(userId));
+  const [loading, setLoading] = useState(appConfig.devBypassVerification ? false : Boolean(userId));
   const [error, setError] = useState<string | null>(null);
   const [statusChangeMessage, setStatusChangeMessage] = useState<WorkerVerificationState["statusChangeMessage"]>(null);
   const previousStatusRef = useRef<WorkerVerificationAccess["status"] | null>(null);
 
   useEffect(() => {
-    if (DEV_BYPASS_VERIFICATION) {
+    if (appConfig.devBypassVerification) {
       setVerification(null);
       setAccess(devBypassAccess);
       setLoading(false);
@@ -103,7 +103,7 @@ export const useWorkerVerification = (): WorkerVerificationState => {
   }, [userId]);
 
   const refresh = useCallback(async () => {
-    if (DEV_BYPASS_VERIFICATION) {
+    if (appConfig.devBypassVerification) {
       setVerification(null);
       setAccess(devBypassAccess);
       setLoading(false);

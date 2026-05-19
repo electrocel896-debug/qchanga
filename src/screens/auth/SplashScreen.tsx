@@ -33,7 +33,7 @@ import { AuthStackParamList } from "@/types/navigation";
 import { rememberedLogin } from "@/utils/rememberedLogin";
 import { LoginFormValues, loginSchema } from "@/validation/auth.schemas";
 
-const logoSource = require("../../../assets/logo_qchanga_violet.png");
+const logoSource = require("../../../assets/splash-logo.png");
 const DNI_NOT_VERIFIED_MESSAGE = "Debes verificar tu cuenta para ingresar con DNI. Ingresa con tu email.";
 const RESET_SUCCESS_MESSAGE = "Te enviamos un enlace para recuperar tu contraseña.";
 const RESET_GENERIC_MESSAGE = "Si el correo pertenece a una cuenta válida, recibirás un enlace de recuperación.";
@@ -85,7 +85,7 @@ const SplashScreen = () => {
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const fade = useRef(new Animated.Value(0)).current;
   const isWeb = Platform.OS === "web";
-  const logoSize = isWeb ? 136 : width < 400 ? 155 : 205;
+  const logoSize = isWeb ? 170 : width < 400 ? 194 : 256;
 
   const { control, handleSubmit, setValue } = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -205,12 +205,6 @@ const SplashScreen = () => {
                     style={[styles.logo, { width: logoSize, height: logoSize, backgroundColor: "transparent" }]}
                   />
                 </View>
-                <Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={styles.brand}>
-                  Q´CHANGA
-                </Text>
-                <Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={styles.subtitle}>
-                  Conectá con changas cerca tuyo
-                </Text>
               </View>
 
               <View style={styles.form}>
@@ -259,7 +253,7 @@ const SplashScreen = () => {
                         />
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={passwordVisible ? "Ocultar contraseña" : "Mostrar contraseña"}
+                          accessibilityLabel={passwordVisible ? "Ocultar contraseña" : "Ver contraseña"}
                           onPress={() => setPasswordVisible((current) => !current)}
                           hitSlop={8}
                         >
@@ -541,7 +535,7 @@ const styles = StyleSheet.create({
   logoContainer: {
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 10,
+    marginBottom: 4,
   },
   logo: {
     width: 205,
@@ -606,7 +600,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   firstInput: {
-    marginTop: Platform.OS === "web" ? 16 : 24,
+    marginTop: Platform.OS === "web" ? 12 : 18,
   },
   inputShellError: {
     borderColor: "rgba(255, 167, 38, 0.9)",

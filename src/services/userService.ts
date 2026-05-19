@@ -21,6 +21,7 @@ import { auth } from "@/config/firebase";
 import { normalizeJobCategory } from "@/constants/categories";
 import { UserProfile, UserRole } from "@/types/entities";
 import { debugError, debugLog } from "@/utils/debug";
+import type { WorkerStats } from "@/utils/workerStats";
 
 export type CreateUserProfileInput = {
   id: string;
@@ -35,6 +36,10 @@ export type CreateUserProfileInput = {
   termsAccepted?: boolean;
   termsAcceptedAt?: string | null;
   termsVersion?: string;
+  privacyAccepted?: boolean;
+  privacyAcceptedAt?: string | null;
+  privacyVersion?: string;
+  legalAcceptedAt?: string | null;
 };
 
 type CreateUserProfileWithDniInput = CreateUserProfileInput & {
@@ -56,12 +61,24 @@ type PublicProfileData = Pick<
   | "fullName"
   | "role"
   | "profilePhotoUrl"
+  | "profilePhotoURL"
+  | "photoURL"
+  | "verifiedSelfieUrl"
+  | "avatarSource"
   | "bio"
   | "city"
   | "categories"
   | "averageRating"
   | "ratingsCount"
   | "reviewsCount"
+  | "workerTotalEarned"
+  | "workerWorkedMinutes"
+  | "workerCompletedJobsCount"
+  | "workerAverageRating"
+  | "workerReviewsCount"
+  | "workerFulfillmentRate"
+  | "workerLastJobTitle"
+  | "workerLastJobDate"
 >;
 
 const splitStreetAddress = (address?: unknown) => {
@@ -122,6 +139,16 @@ const mapUserProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | Document
       ? data.address.trim()
       : [street, streetNumber].filter(Boolean).join(" ");
 
+  const profilePhotoUrl =
+    typeof data.profilePhotoUrl === "string" && data.profilePhotoUrl.trim()
+      ? data.profilePhotoUrl.trim()
+      : typeof data.profilePhotoURL === "string" && data.profilePhotoURL.trim()
+        ? data.profilePhotoURL.trim()
+        : typeof data.photoURL === "string" && data.photoURL.trim()
+          ? data.photoURL.trim()
+          : "";
+  const verifiedSelfieUrl = typeof data.verifiedSelfieUrl === "string" ? data.verifiedSelfieUrl.trim() : "";
+
   return {
     id: id ?? data.id,
     fullName: data.fullName ?? "",
@@ -166,7 +193,14 @@ const mapUserProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | Document
     workRadiusKm: typeof data.workRadiusKm === "number" ? data.workRadiusKm : null,
     age: typeof data.age === "number" ? data.age : null,
     gender: data.gender ?? "",
-    profilePhotoUrl: data.profilePhotoUrl ?? "",
+    profilePhotoUrl,
+    profilePhotoURL: typeof data.profilePhotoURL === "string" ? data.profilePhotoURL : profilePhotoUrl,
+    photoURL: typeof data.photoURL === "string" ? data.photoURL : profilePhotoUrl,
+    verifiedSelfieUrl,
+    avatarSource:
+      data.avatarSource === "kyc_selfie" || data.avatarSource === "user_upload" || data.avatarSource === "default"
+        ? data.avatarSource
+        : null,
     dniPhotoUrl: data.dniPhotoUrl ?? "",
     dniFrontUrl: data.dniFrontUrl ?? data.dniPhotoUrl ?? "",
     dniBackPhotoUrl: data.dniBackPhotoUrl ?? "",
@@ -183,6 +217,16 @@ const mapUserProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | Document
         ? data.termsAcceptedAt
         : data.termsAcceptedAt?.toDate?.()?.toISOString?.() ?? null,
     termsVersion: typeof data.termsVersion === "string" ? data.termsVersion : null,
+    privacyAccepted: data.privacyAccepted === true,
+    privacyAcceptedAt:
+      typeof data.privacyAcceptedAt === "string"
+        ? data.privacyAcceptedAt
+        : data.privacyAcceptedAt?.toDate?.()?.toISOString?.() ?? null,
+    privacyVersion: typeof data.privacyVersion === "string" ? data.privacyVersion : null,
+    legalAcceptedAt:
+      typeof data.legalAcceptedAt === "string"
+        ? data.legalAcceptedAt
+        : data.legalAcceptedAt?.toDate?.()?.toISOString?.() ?? null,
     deletedAt: data.deletedAt?.toDate?.()?.toISOString?.() ?? null,
     deleteReason: typeof data.deleteReason === "string" ? data.deleteReason : null,
     deleteReasonDetail: typeof data.deleteReasonDetail === "string" ? data.deleteReasonDetail : null,
@@ -200,6 +244,17 @@ const mapUserProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | Document
     averageRating: typeof data.averageRating === "number" ? data.averageRating : 0,
     ratingsCount: typeof data.ratingsCount === "number" ? data.ratingsCount : 0,
     reviewsCount: typeof data.reviewsCount === "number" ? data.reviewsCount : 0,
+    workerTotalEarned: typeof data.workerTotalEarned === "number" ? data.workerTotalEarned : 0,
+    workerWorkedMinutes: typeof data.workerWorkedMinutes === "number" ? data.workerWorkedMinutes : 0,
+    workerCompletedJobsCount: typeof data.workerCompletedJobsCount === "number" ? data.workerCompletedJobsCount : 0,
+    workerAverageRating: typeof data.workerAverageRating === "number" ? data.workerAverageRating : null,
+    workerReviewsCount: typeof data.workerReviewsCount === "number" ? data.workerReviewsCount : 0,
+    workerFulfillmentRate: typeof data.workerFulfillmentRate === "number" ? data.workerFulfillmentRate : null,
+    workerLastJobTitle: typeof data.workerLastJobTitle === "string" ? data.workerLastJobTitle : null,
+    workerLastJobDate:
+      typeof data.workerLastJobDate === "string"
+        ? data.workerLastJobDate
+        : data.workerLastJobDate?.toDate?.()?.toISOString?.() ?? null,
     createdAt: data.createdAt?.toDate?.()?.toISOString?.() ?? null,
     updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? null,
   } satisfies UserProfile;
@@ -257,6 +312,10 @@ const defaultProfileValues = {
   age: null,
   gender: "",
   profilePhotoUrl: "",
+  profilePhotoURL: "",
+  photoURL: "",
+  verifiedSelfieUrl: "",
+  avatarSource: null,
   dniPhotoUrl: "",
   dniFrontUrl: "",
   dniBackPhotoUrl: "",
@@ -281,6 +340,10 @@ const defaultProfileValues = {
   termsAccepted: false,
   termsAcceptedAt: null,
   termsVersion: null,
+  privacyAccepted: false,
+  privacyAcceptedAt: null,
+  privacyVersion: null,
+  legalAcceptedAt: null,
   deletedAt: null,
   deleteReason: null,
   deleteReasonDetail: null,
@@ -296,6 +359,14 @@ const defaultProfileValues = {
   averageRating: 0,
   ratingsCount: 0,
   reviewsCount: 0,
+  workerTotalEarned: 0,
+  workerWorkedMinutes: 0,
+  workerCompletedJobsCount: 0,
+  workerAverageRating: null,
+  workerReviewsCount: 0,
+  workerFulfillmentRate: null,
+  workerLastJobTitle: null,
+  workerLastJobDate: null,
 };
 
 const buildInitialProfileData = ({
@@ -311,8 +382,13 @@ const buildInitialProfileData = ({
   termsAccepted,
   termsAcceptedAt,
   termsVersion,
+  privacyAccepted,
+  privacyAcceptedAt,
+  privacyVersion,
+  legalAcceptedAt,
 }: CreateUserProfileInput) => {
   const selectedCountry = detectPhoneCountry(null, phoneCountryCode, countryCode);
+  const acceptedAt = legalAcceptedAt ?? termsAcceptedAt ?? privacyAcceptedAt ?? new Date().toISOString();
 
   return {
   ...defaultProfileValues,
@@ -328,8 +404,12 @@ const buildInitialProfileData = ({
   dni: normalizeString(dni),
   dniNormalized: dni ? normalizeDni(dni) : "",
   termsAccepted: termsAccepted === true,
-  termsAcceptedAt: termsAccepted === true ? termsAcceptedAt ?? new Date().toISOString() : null,
-  termsVersion: termsAccepted === true ? termsVersion ?? "v1.0" : null,
+  termsAcceptedAt: termsAccepted === true ? termsAcceptedAt ?? acceptedAt : null,
+  termsVersion: termsAccepted === true ? termsVersion ?? "1.1" : null,
+  privacyAccepted: privacyAccepted === true,
+  privacyAcceptedAt: privacyAccepted === true ? privacyAcceptedAt ?? acceptedAt : null,
+  privacyVersion: privacyAccepted === true ? privacyVersion ?? "1.0" : null,
+  legalAcceptedAt: termsAccepted === true && privacyAccepted === true ? acceptedAt : null,
   createdAt: serverTimestamp(),
   updatedAt: serverTimestamp(),
   };
@@ -340,17 +420,48 @@ const buildPublicProfileData = (profile: {
   fullName?: unknown;
   role?: unknown;
   profilePhotoUrl?: unknown;
+  profilePhotoURL?: unknown;
+  photoURL?: unknown;
+  verifiedSelfieUrl?: unknown;
+  avatarSource?: unknown;
   bio?: unknown;
   city?: unknown;
   categories?: unknown;
   averageRating?: unknown;
   ratingsCount?: unknown;
   reviewsCount?: unknown;
+  workerTotalEarned?: unknown;
+  workerWorkedMinutes?: unknown;
+  workerCompletedJobsCount?: unknown;
+  workerAverageRating?: unknown;
+  workerReviewsCount?: unknown;
+  workerFulfillmentRate?: unknown;
+  workerLastJobTitle?: unknown;
+  workerLastJobDate?: unknown;
 }): PublicProfileData => ({
   id: profile.id,
   fullName: typeof profile.fullName === "string" ? normalizeString(profile.fullName) : "",
   role: profile.role === "worker" || profile.role === "admin" ? profile.role : "client",
-  profilePhotoUrl: typeof profile.profilePhotoUrl === "string" ? normalizeString(profile.profilePhotoUrl) : "",
+  profilePhotoUrl:
+    typeof profile.profilePhotoUrl === "string"
+      ? normalizeString(profile.profilePhotoUrl)
+      : typeof profile.verifiedSelfieUrl === "string"
+        ? normalizeString(profile.verifiedSelfieUrl)
+        : "",
+  profilePhotoURL:
+    typeof profile.profilePhotoURL === "string"
+      ? normalizeString(profile.profilePhotoURL)
+      : typeof profile.profilePhotoUrl === "string"
+        ? normalizeString(profile.profilePhotoUrl)
+        : "",
+  photoURL:
+    typeof profile.photoURL === "string"
+      ? normalizeString(profile.photoURL)
+      : typeof profile.profilePhotoUrl === "string"
+        ? normalizeString(profile.profilePhotoUrl)
+        : "",
+  verifiedSelfieUrl: typeof profile.verifiedSelfieUrl === "string" ? normalizeString(profile.verifiedSelfieUrl) : "",
+  avatarSource: profile.avatarSource === "kyc_selfie" || profile.avatarSource === "user_upload" ? profile.avatarSource : null,
   bio: typeof profile.bio === "string" ? normalizeString(profile.bio) : "",
   city: typeof profile.city === "string" ? normalizeString(profile.city) : "",
   categories: Array.isArray(profile.categories)
@@ -359,6 +470,14 @@ const buildPublicProfileData = (profile: {
   averageRating: typeof profile.averageRating === "number" ? profile.averageRating : 0,
   ratingsCount: typeof profile.ratingsCount === "number" ? profile.ratingsCount : 0,
   reviewsCount: typeof profile.reviewsCount === "number" ? profile.reviewsCount : 0,
+  workerTotalEarned: typeof profile.workerTotalEarned === "number" ? profile.workerTotalEarned : 0,
+  workerWorkedMinutes: typeof profile.workerWorkedMinutes === "number" ? profile.workerWorkedMinutes : 0,
+  workerCompletedJobsCount: typeof profile.workerCompletedJobsCount === "number" ? profile.workerCompletedJobsCount : 0,
+  workerAverageRating: typeof profile.workerAverageRating === "number" ? profile.workerAverageRating : null,
+  workerReviewsCount: typeof profile.workerReviewsCount === "number" ? profile.workerReviewsCount : 0,
+  workerFulfillmentRate: typeof profile.workerFulfillmentRate === "number" ? profile.workerFulfillmentRate : null,
+  workerLastJobTitle: typeof profile.workerLastJobTitle === "string" ? normalizeString(profile.workerLastJobTitle) : null,
+  workerLastJobDate: typeof profile.workerLastJobDate === "string" ? normalizeString(profile.workerLastJobDate) : null,
 });
 
 const mapPublicProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | DocumentData, id?: string) => {
@@ -374,7 +493,14 @@ const mapPublicProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | Docume
     dni: "",
     address: "",
     role: data.role === "client" || data.role === "worker" || data.role === "admin" ? data.role : "client",
-    profilePhotoUrl: data.profilePhotoUrl ?? "",
+    profilePhotoUrl: data.profilePhotoUrl ?? data.profilePhotoURL ?? data.photoURL ?? "",
+    profilePhotoURL: data.profilePhotoURL ?? data.profilePhotoUrl ?? data.photoURL ?? "",
+    photoURL: data.photoURL ?? data.profilePhotoUrl ?? data.profilePhotoURL ?? "",
+    verifiedSelfieUrl: data.verifiedSelfieUrl ?? "",
+    avatarSource:
+      data.avatarSource === "kyc_selfie" || data.avatarSource === "user_upload" || data.avatarSource === "default"
+        ? data.avatarSource
+        : null,
     bio: data.bio ?? "",
     city: data.city ?? "",
     categories: Array.isArray(data.categories)
@@ -383,6 +509,17 @@ const mapPublicProfile = (snapshot: QueryDocumentSnapshot<DocumentData> | Docume
     averageRating: typeof data.averageRating === "number" ? data.averageRating : 0,
     ratingsCount: typeof data.ratingsCount === "number" ? data.ratingsCount : 0,
     reviewsCount: typeof data.reviewsCount === "number" ? data.reviewsCount : 0,
+    workerTotalEarned: typeof data.workerTotalEarned === "number" ? data.workerTotalEarned : 0,
+    workerWorkedMinutes: typeof data.workerWorkedMinutes === "number" ? data.workerWorkedMinutes : 0,
+    workerCompletedJobsCount: typeof data.workerCompletedJobsCount === "number" ? data.workerCompletedJobsCount : 0,
+    workerAverageRating: typeof data.workerAverageRating === "number" ? data.workerAverageRating : null,
+    workerReviewsCount: typeof data.workerReviewsCount === "number" ? data.workerReviewsCount : 0,
+    workerFulfillmentRate: typeof data.workerFulfillmentRate === "number" ? data.workerFulfillmentRate : null,
+    workerLastJobTitle: typeof data.workerLastJobTitle === "string" ? data.workerLastJobTitle : null,
+    workerLastJobDate:
+      typeof data.workerLastJobDate === "string"
+        ? data.workerLastJobDate
+        : data.workerLastJobDate?.toDate?.()?.toISOString?.() ?? null,
     createdAt: data.createdAt?.toDate?.()?.toISOString?.() ?? null,
     updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? null,
   } satisfies UserProfile;
@@ -459,6 +596,10 @@ export const userService = {
     termsAccepted,
     termsAcceptedAt,
     termsVersion,
+    privacyAccepted,
+    privacyAcceptedAt,
+    privacyVersion,
+    legalAcceptedAt,
   }: CreateUserProfileInput) {
     try {
       const dniNormalized = dni ? normalizeDni(dni) : "";
@@ -494,6 +635,10 @@ export const userService = {
           termsAccepted,
           termsAcceptedAt,
           termsVersion,
+          privacyAccepted,
+          privacyAcceptedAt,
+          privacyVersion,
+          legalAcceptedAt,
         }),
         ...identityReputation,
       };
@@ -653,9 +798,22 @@ export const userService = {
   async publishPublicProfile(profile: UserProfile) {
     try {
       const batch = writeBatch(db);
+      const publicProfileData = buildPublicProfileData(profile);
+      const isVerifiedWorkerProfile =
+        profile.role === "worker" &&
+        profile.verificationStatus === "approved" &&
+        profile.isIdentityVerified === true;
+
+      if (isVerifiedWorkerProfile) {
+        delete (publicProfileData as Partial<PublicProfileData>).profilePhotoUrl;
+        delete (publicProfileData as Partial<PublicProfileData>).profilePhotoURL;
+        delete (publicProfileData as Partial<PublicProfileData>).photoURL;
+        delete (publicProfileData as Partial<PublicProfileData>).verifiedSelfieUrl;
+        delete (publicProfileData as Partial<PublicProfileData>).avatarSource;
+      }
 
       batch.set(doc(db, "publicProfiles", profile.id), {
-        ...buildPublicProfileData(profile),
+        ...publicProfileData,
         updatedAt: serverTimestamp(),
       }, { merge: true });
 
@@ -674,6 +832,31 @@ export const userService = {
       await batch.commit();
     } catch (error) {
       debugError("userService", "publishPublicProfile:failed", error, { userId: profile.id });
+      throw error;
+    }
+  },
+
+  async publishWorkerStats(userId: string, stats: WorkerStats) {
+    const payload = {
+      workerTotalEarned: stats.totalEarned,
+      workerWorkedMinutes: stats.workedMinutes,
+      workerCompletedJobsCount: stats.completedJobsCount,
+      workerAverageRating: stats.averageRating,
+      workerReviewsCount: stats.reviewsCount,
+      workerFulfillmentRate: stats.fulfillmentRate,
+      workerLastJobTitle: stats.lastJobTitle,
+      workerLastJobDate: stats.lastJobDate,
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, "users", userId), payload, { merge: true });
+      batch.set(doc(db, "publicProfiles", userId), payload, { merge: true });
+      await batch.commit();
+    } catch (error) {
+      debugError("userService", "publishWorkerStats:failed", error, { userId });
       throw error;
     }
   },
@@ -711,6 +894,15 @@ export const userService = {
     const normalizedSelfieUrl = data.selfieUrl?.trim() ?? "";
     const normalizedProfilePhotoUrl = data.profilePhotoUrl?.trim() ?? "";
     const isWorkerProfile = currentProfile.role === "worker";
+    const isVerifiedWorkerProfile =
+      isWorkerProfile &&
+      currentProfile.verificationStatus === "approved" &&
+      currentProfile.isIdentityVerified === true;
+    const lockedProfilePhotoUrl =
+      currentProfile.verifiedSelfieUrl?.trim() ||
+      currentProfile.profilePhotoUrl?.trim() ||
+      currentProfile.selfieUrl?.trim() ||
+      "";
     const street = data.street?.trim() ?? "";
     const streetNumber = data.streetNumber?.trim() ?? "";
     const address = data.address?.trim() || [street, streetNumber].filter(Boolean).join(" ");
@@ -727,7 +919,9 @@ export const userService = {
       birthDate: data.birthDate?.trim() ?? "",
       age: typeof data.age === "number" ? data.age : null,
       gender: data.gender?.trim() ?? "",
-      profilePhotoUrl: normalizedProfilePhotoUrl || currentProfile.profilePhotoUrl,
+      profilePhotoUrl: isVerifiedWorkerProfile
+        ? lockedProfilePhotoUrl
+        : normalizedProfilePhotoUrl || currentProfile.profilePhotoUrl,
       dniPhotoUrl: data.dniPhotoUrl?.trim() ?? "",
       dniFrontUrl: data.dniFrontUrl?.trim() ?? data.dniPhotoUrl?.trim() ?? "",
       dniBackPhotoUrl: data.dniBackPhotoUrl?.trim() ?? "",
@@ -757,6 +951,19 @@ export const userService = {
 
       batch.update(doc(db, "users", userId), {
         ...payload,
+        ...(isVerifiedWorkerProfile
+          ? {
+              profilePhotoURL: lockedProfilePhotoUrl,
+              photoURL: lockedProfilePhotoUrl,
+              avatarSource: "kyc_selfie",
+            }
+          : normalizedProfilePhotoUrl
+            ? {
+                profilePhotoURL: normalizedProfilePhotoUrl,
+                photoURL: normalizedProfilePhotoUrl,
+                avatarSource: "user_upload",
+              }
+            : {}),
         phoneCountryCode: detectPhoneCountry(null, data.phoneCountryCode, data.countryCode).dialCode,
         phoneLocal: splitPhoneLocal(payload.phone, data.phoneCountryCode),
         countryCode: detectPhoneCountry(null, data.phoneCountryCode, data.countryCode).countryCode,
@@ -767,6 +974,22 @@ export const userService = {
       batch.set(doc(db, "dniIndex", normalizedDni), buildDniIndexData(payload.dni, userId, currentProfile.email), { merge: true });
       batch.set(doc(db, "publicProfiles", userId), {
         ...buildPublicProfileData(nextProfile),
+        ...(isVerifiedWorkerProfile
+          ? {
+              profilePhotoUrl: lockedProfilePhotoUrl,
+              profilePhotoURL: lockedProfilePhotoUrl,
+              photoURL: lockedProfilePhotoUrl,
+              verifiedSelfieUrl: currentProfile.verifiedSelfieUrl?.trim() || lockedProfilePhotoUrl,
+              avatarSource: "kyc_selfie",
+            }
+          : normalizedProfilePhotoUrl
+            ? {
+                profilePhotoUrl: normalizedProfilePhotoUrl,
+                profilePhotoURL: normalizedProfilePhotoUrl,
+                photoURL: normalizedProfilePhotoUrl,
+                avatarSource: "user_upload",
+              }
+            : {}),
         updatedAt: serverTimestamp(),
       }, { merge: true });
       await batch.commit();
@@ -803,21 +1026,29 @@ export const userService = {
     }
   },
 
-  async acceptTerms(userId: string, termsVersion: string) {
-    const termsAcceptedAt = new Date().toISOString();
+  async acceptTerms(userId: string, termsVersion: string, privacyVersion = "1.0") {
+    const legalAcceptedAt = new Date().toISOString();
 
     try {
       await updateDoc(doc(db, "users", userId), {
         termsAccepted: true,
-        termsAcceptedAt,
+        termsAcceptedAt: legalAcceptedAt,
         termsVersion,
+        privacyAccepted: true,
+        privacyAcceptedAt: legalAcceptedAt,
+        privacyVersion,
+        legalAcceptedAt,
         updatedAt: serverTimestamp(),
       });
 
       return {
         termsAccepted: true,
-        termsAcceptedAt,
+        termsAcceptedAt: legalAcceptedAt,
         termsVersion,
+        privacyAccepted: true,
+        privacyAcceptedAt: legalAcceptedAt,
+        privacyVersion,
+        legalAcceptedAt,
       };
     } catch (error) {
       debugError("userService", "acceptTerms:failed", error, { userId, termsVersion });

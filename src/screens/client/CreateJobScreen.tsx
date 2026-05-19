@@ -5,6 +5,7 @@ import { useNavigation } from "@react-navigation/native";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import * as ImagePicker from "expo-image-picker";
+import * as Location from "expo-location";
 
 import { FormTextField } from "@/components/forms/FormTextField";
 import { Button } from "@/components/ui/Button";
@@ -162,8 +163,16 @@ export const CreateJobScreen = () => {
   const [addressSuggestions, setAddressSuggestions] = useState<AddressSuggestion[]>([]);
   const [addressSearchError, setAddressSearchError] = useState<string | null>(null);
   const [isSearchingAddress, setIsSearchingAddress] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [selectedAddressSuggestion, setSelectedAddressSuggestion] = useState<AddressSuggestion | null>(null);
   const [selectedAddressKey, setSelectedAddressKey] = useState<string | null>(null);
+  const [gpsCoordinates, setGpsCoordinates] = useState<{
+    latitude: number;
+    longitude: number;
+    formattedAddress: string | null;
+    key: string | null;
+  } | null>(null);
+  const [isLoadingGps, setIsLoadingGps] = useState(false);
   const selectedCategory = watch("category");
   const addressValue = watch("address");
   const streetNumberValue = watch("streetNumber");
@@ -279,9 +288,186 @@ export const CreateJobScreen = () => {
     setValue("province", nextProvince ?? "", { shouldValidate: true });
     setSelectedAddressSuggestion(suggestion);
     setSelectedAddressKey(nextKey);
+    setGpsCoordinates(null);
     setAddressSuggestions([]);
     setAddressSearchError(null);
     setSubmitNotice(null);
+  };
+
+  const applyGpsAddressToVisibleFields = ({
+    latitude,
+    longitude,
+    address,
+    streetNumber,
+    city,
+    province,
+    formattedAddress,
+  }: {
+    latitude: number;
+    longitude: number;
+    address: string;
+    streetNumber: string;
+    city: string;
+    province: string;
+    formattedAddress: string | null;
+  }) => {
+    const visibleAddress = address.trim();
+    const visibleStreetNumber = streetNumber.trim();
+    const visibleCity = city.trim();
+    const visibleProvince = province.trim();
+    setValue("address", visibleAddress, {
+      shouldValidate: Boolean(visibleAddress),
+      shouldDirty: true,
+      shouldTouch: Boolean(visibleAddress),
+    });
+    setValue("streetNumber", visibleStreetNumber, {
+      shouldValidate: Boolean(visibleStreetNumber),
+      shouldDirty: true,
+      shouldTouch: Boolean(visibleStreetNumber),
+    });
+    setValue("city", visibleCity, {
+      shouldValidate: Boolean(visibleCity),
+      shouldDirty: true,
+      shouldTouch: Boolean(visibleCity),
+    });
+    setValue("province", visibleProvince, {
+      shouldValidate: Boolean(visibleProvince),
+      shouldDirty: true,
+      shouldTouch: Boolean(visibleProvince),
+    });
+    setSelectedAddressSuggestion(null);
+    setSelectedAddressKey(null);
+    setGpsCoordinates({
+      latitude,
+      longitude,
+      formattedAddress,
+      key: null,
+    });
+    setAddressSuggestions([]);
+    setAddressSearchError(null);
+
+    console.log("[QCHANGA:createJob] gps:reverseAddress-applied", {
+      latitude,
+      longitude,
+      rawReverseAddress: formattedAddress,
+      selectedAddressKey: null,
+      completedVisibleFields: {
+        address: visibleAddress,
+        streetNumber: visibleStreetNumber,
+        city: visibleCity,
+        province: visibleProvince,
+      },
+      emptyBecauseMissingRealData: {
+        address: !visibleAddress,
+        streetNumber: !visibleStreetNumber,
+        city: !visibleCity,
+        province: !visibleProvince,
+      },
+    });
+  };
+
+  const handleUseCurrentLocation = async () => {
+    setSubmitError(null);
+    setGpsStatus("loading");
+    setSubmitNotice("Obteniendo ubicación...");
+    setIsLoadingGps(true);
+
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+
+      console.log("[QCHANGA:createJob] gps:permission", {
+        status: permission.status,
+        granted: permission.status === Location.PermissionStatus.GRANTED,
+        canAskAgain: permission.canAskAgain,
+      });
+
+      if (permission.status !== Location.PermissionStatus.GRANTED) {
+        setGpsCoordinates(null);
+        setGpsStatus("error");
+        setSubmitNotice("No tenemos permiso de ubicación. Podés completar la dirección manualmente.");
+        return;
+      }
+
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+      const latitude = position.coords.latitude;
+      const longitude = position.coords.longitude;
+
+      console.log("[QCHANGA:createJob] gps:coordinates", {
+        latitude,
+        longitude,
+        accuracy: position.coords.accuracy,
+        timestamp: position.timestamp,
+      });
+
+      const reverseResult = await geocodingService.reverseGeocode(latitude, longitude);
+
+      console.log("[QCHANGA:createJob] gps:reverse-result", {
+        latitude,
+        longitude,
+        reverseResult,
+      });
+
+      if (!reverseResult) {
+        applyGpsAddressToVisibleFields({
+          latitude,
+          longitude,
+          address: "",
+          streetNumber: "",
+          city: cityValue ?? "",
+          province: provinceValue ?? "",
+          formattedAddress: null,
+        });
+        setGpsStatus("success");
+        setSubmitNotice("Ubicación detectada. Completá la dirección manualmente.");
+        return;
+      }
+
+      const nextAddress = reverseResult.street.trim();
+      const nextNumber = reverseResult.houseNumber.trim();
+      const nextCity = reverseResult.city || cityValue || "";
+      const nextProvince = reverseResult.province || provinceValue || "";
+
+      console.log("[QCHANGA:createJob] gps:visible-fields-from-reverse", {
+        rawNominatimAddress: reverseResult.rawAddress ?? null,
+        rawNominatimDisplayName: reverseResult.rawDisplayName ?? reverseResult.formattedAddress,
+        completedVisibleFields: {
+          address: nextAddress,
+          streetNumber: nextNumber,
+          city: nextCity,
+          province: nextProvince,
+        },
+        emptyBecauseMissingRealData: {
+          address: !nextAddress,
+          streetNumber: !nextNumber,
+          city: !nextCity,
+          province: !nextProvince,
+        },
+      });
+
+      applyGpsAddressToVisibleFields({
+        latitude,
+        longitude,
+        address: nextAddress,
+        streetNumber: nextNumber,
+        city: nextCity,
+        province: nextProvince,
+        formattedAddress: reverseResult.formattedAddress,
+      });
+      setGpsStatus("success");
+      setSubmitNotice("Ubicación detectada. Revisá la dirección antes de publicar.");
+    } catch (error) {
+      console.log("[QCHANGA:createJob] gps:failed", {
+        message: error instanceof Error ? error.message : String(error),
+        error,
+      });
+      setGpsCoordinates(null);
+      setGpsStatus("error");
+      setSubmitNotice("No pudimos obtener tu ubicación. Podés completar la dirección manualmente.");
+    } finally {
+      setIsLoadingGps(false);
+    }
   };
 
   const requestPublishConfirmation = (values: CreateJobFormValues) => {
@@ -313,11 +499,28 @@ export const CreateJobScreen = () => {
         selectedAddressSuggestion && selectedAddressKey === currentAddressKey
           ? selectedAddressSuggestion
           : null;
+      const currentGpsCoordinates =
+        gpsCoordinates && (gpsCoordinates.key === currentAddressKey || gpsCoordinates.key === null)
+          ? gpsCoordinates
+          : null;
       const geocodedCoordinates = selectedCoordinates
         ? null
-        : await geocodingService.geocodeAddress(streetAddress, city, province);
-      const coordinates = selectedCoordinates ?? geocodedCoordinates;
-      const formattedAddress = selectedCoordinates?.formattedAddress ?? geocodedCoordinates?.displayName ?? locationText;
+        : currentGpsCoordinates
+          ? null
+          : await geocodingService.geocodeAddress(streetAddress, city, province);
+      const coordinates = selectedCoordinates ?? currentGpsCoordinates ?? geocodedCoordinates;
+      const formattedAddress =
+        selectedCoordinates?.formattedAddress ??
+        currentGpsCoordinates?.formattedAddress ??
+        geocodedCoordinates?.displayName ??
+        locationText;
+      const locationSource = selectedCoordinates
+        ? "address_suggestion"
+        : currentGpsCoordinates
+          ? "gps"
+          : geocodedCoordinates
+            ? "manual_geocoding"
+            : "manual_without_coordinates";
 
       if (coordinates === null) {
         setSubmitNotice("No pudimos ubicar la direccion exacta, pero podes publicar igual.");
@@ -345,6 +548,7 @@ export const CreateJobScreen = () => {
           coordinates !== null
             ? { lat: coordinates.latitude, lng: coordinates.longitude }
             : null,
+        locationConfirmed: coordinates !== null,
         locationText,
         fullAddress: formattedAddress,
         formattedAddress,
@@ -370,6 +574,14 @@ export const CreateJobScreen = () => {
         profileId: profile.id,
         canRequestJobs: profile.canHire,
         role: profile.role,
+        locationSource,
+        coordinates,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        location: payload.location,
+        locationConfirmed: payload.locationConfirmed,
+        fullAddress: payload.fullAddress,
+        formattedAddress: payload.formattedAddress,
         payload,
       });
 
@@ -465,6 +677,22 @@ export const CreateJobScreen = () => {
         compact
       />
       <View style={styles.addressBlock}>
+        <Button
+          title={isLoadingGps ? "Obteniendo ubicación..." : "Usar mi ubicación actual"}
+          variant="secondary"
+          compact
+          onPress={() => void handleUseCurrentLocation()}
+          disabled={isSaving || isLoadingGps}
+        />
+        {gpsStatus !== "idle" ? (
+          <Text style={[styles.addressHelper, gpsStatus === "error" && styles.gpsError]}>
+            {gpsStatus === "loading"
+              ? "Obteniendo ubicación..."
+              : gpsStatus === "success"
+                ? "Ubicación detectada."
+                : "No se pudo obtener ubicación."}
+          </Text>
+        ) : null}
         <View style={styles.addressRow}>
           <View style={styles.streetField}>
             <Controller
@@ -670,6 +898,10 @@ const styles = StyleSheet.create({
     color: colors.mutedText,
     fontSize: 12,
     lineHeight: 16,
+  },
+  gpsError: {
+    color: colors.danger,
+    fontWeight: "700",
   },
   suggestionsList: {
     overflow: "hidden",

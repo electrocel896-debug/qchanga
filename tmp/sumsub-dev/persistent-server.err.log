@@ -1,0 +1,8 @@
+[sumsub-dev] Firebase Admin not initialized {
+  message: 'Faltan credenciales Firebase Admin. Configura FIREBASE_SERVICE_ACCOUNT_PATH, FIREBASE_SERVICE_ACCOUNT_JSON o deja firebase-service-account.json en el root del proyecto.',
+  cwd: 'C:\\Users\\Esteban\\OneDrive\\Desktop\\QChanga\\dev-server',
+  checkedPaths: [
+    'C:\\Users\\Esteban\\OneDrive\\Desktop\\QChanga\\dev-server\\firebase-service-account.json',
+    'C:\\Users\\Esteban\\OneDrive\\Desktop\\QChanga\\firebase-service-account.json'
+  ]
+}

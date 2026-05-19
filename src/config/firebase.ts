@@ -6,16 +6,16 @@ import { getFirestore } from "firebase/firestore";
 import { getFunctions } from "firebase/functions";
 import { getStorage } from "firebase/storage";
 
-const firebaseConfig = {
-  apiKey: "AIzaSyBagWr89KWR798Z4bQMJi2HJWfzihosuCc",
-  authDomain: "qchanga-fbc0b.firebaseapp.com",
-  projectId: "qchanga-fbc0b",
-  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: "947720061788",
-  appId: "1:947720061788:web:14b13e45338c5b47de3799",
-};
+import { appConfig } from "@/config/env";
 
-console.log("firebaseConfig production check", firebaseConfig);
+const firebaseConfig = {
+  apiKey: appConfig.firebase.apiKey,
+  authDomain: appConfig.firebase.authDomain,
+  projectId: appConfig.firebase.projectId,
+  storageBucket: appConfig.firebase.storageBucket,
+  messagingSenderId: appConfig.firebase.messagingSenderId,
+  appId: appConfig.firebase.appId,
+};
 
 const missingFirebaseKeys = Object.entries(firebaseConfig)
   .filter(([, value]) => !value || String(value).trim().length === 0)

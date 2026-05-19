@@ -20,6 +20,11 @@ type SumsubAccessTokenResponse = {
   userId: string;
 };
 
+type SumsubApplicantResponse = {
+  id?: string;
+  externalUserId?: string;
+};
+
 type SumsubWebhookPayload = {
   applicantId?: string;
   externalUserId?: string;
@@ -37,7 +42,39 @@ type SumsubWebhookPayload = {
   [key: string]: unknown;
 };
 
+type SumsubImageMetadataResponse = {
+  items?: SumsubImageResource[];
+};
+
+type SumsubImageResource = {
+  id?: string;
+  imageId?: string;
+  previewId?: string;
+  inspectionId?: string;
+  attemptId?: string;
+  source?: string;
+  type?: string;
+  name?: string;
+  fileType?: string;
+  mimeType?: string;
+  deactivated?: boolean;
+  idDocDef?: {
+    idDocType?: string;
+    country?: string;
+    idDocSubType?: string | null;
+  };
+  reviewResult?: {
+    reviewAnswer?: string;
+  };
+  [key: string]: unknown;
+};
+
 const db = getFirestore();
+const isProductionRuntime =
+  process.env.NODE_ENV === "production" ||
+  process.env.APP_ENV === "production" ||
+  process.env.EXPO_PUBLIC_APP_ENV === "production";
+const autoApproveSumsubWebhook = !isProductionRuntime && process.env.AUTO_APPROVE_SUMSUB_WEBHOOK === "true";
 
 const getEnv = (): SumsubEnv => {
   const appToken = process.env.SUMSUB_APP_TOKEN;
@@ -85,11 +122,143 @@ const requestSumsub = async <TResponse>(
   const payload = await response.json().catch(() => null);
 
   if (!response.ok) {
-    logger.error("sumsub request failed", { path, status: response.status, payload });
+    logger.error("sumsub request failed", { path, status: response.status });
     throw new HttpsError("internal", "Sumsub rechazo la solicitud.");
   }
 
   return payload as TResponse;
+};
+
+const requestSumsubBinary = async (path: string) => {
+  const env = getEnv();
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const signature = signSumsubRequest(env.secretKey, timestamp, "GET", path);
+  logger.info("sumsub binary download attempt");
+  const response = await fetch(`${env.baseUrl}${path}`, {
+    method: "GET",
+    headers: {
+      "X-App-Token": env.appToken,
+      "X-App-Access-Ts": timestamp,
+      "X-App-Access-Sig": signature,
+    },
+  });
+
+  if (!response.ok) {
+    await response.text().catch(() => "");
+    logger.warn("sumsub binary request failed", { status: response.status });
+    return null;
+  }
+
+  const blob = await response.blob();
+  logger.info("sumsub binary download succeeded", {
+    status: response.status,
+    contentType: response.headers.get("content-type") ?? null,
+    bytes: blob.size,
+  });
+
+  return {
+    blob,
+    contentType: response.headers.get("content-type") ?? "image/jpeg",
+  };
+};
+
+const getApplicantByExternalUserId = async (uid: string) =>
+  requestSumsub<SumsubApplicantResponse>(
+    "GET",
+    `/resources/applicants/-;externalUserId=${encodeURIComponent(uid)}/one`,
+  ).catch((error) => {
+    logger.warn("sumsub applicant lookup unavailable", {
+      uid,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  });
+
+const uploadVerifiedSelfieToCloudinary = async (
+  uid: string,
+  input: {
+    applicantId?: string | null;
+    inspectionId?: string | null;
+    imageId?: string | null;
+    resourceType?: string | null;
+  },
+) => {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME ?? process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
+  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET ?? process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
+
+  logger.info("cloudinary config check", {
+    uid,
+    applicantId: input.applicantId ?? null,
+    hasCloudName: Boolean(cloudName),
+    hasUploadPreset: Boolean(uploadPreset),
+    inspectionId: input.inspectionId ?? null,
+    imageId: input.imageId ?? null,
+    resourceType: input.resourceType ?? null,
+  });
+
+  if (!cloudName || !uploadPreset || (!input.inspectionId && !input.applicantId) || !input.imageId) {
+    logger.warn("verified selfie upload skipped", {
+      uid,
+      applicantId: input.applicantId ?? null,
+      reason: !cloudName
+        ? "missing-cloudinary-cloud-name"
+        : !uploadPreset
+          ? "missing-cloudinary-upload-preset"
+          : !input.inspectionId && !input.applicantId
+            ? "missing-inspection-or-applicant-id"
+            : "missing-image-id",
+    });
+    return null;
+  }
+
+  const imagePaths = [
+    input.inspectionId
+      ? `/resources/inspections/${encodeURIComponent(input.inspectionId)}/resources/${encodeURIComponent(input.imageId)}`
+      : null,
+    input.applicantId
+      ? `/resources/applicants/${encodeURIComponent(input.applicantId)}/resources/${encodeURIComponent(input.imageId)}`
+      : null,
+  ].filter((value): value is string => Boolean(value));
+  let image: Awaited<ReturnType<typeof requestSumsubBinary>> = null;
+
+  for (const imagePath of imagePaths) {
+    image = await requestSumsubBinary(imagePath);
+    if (image) {
+      break;
+    }
+  }
+
+  if (!image) {
+    return null;
+  }
+
+  const formData = new FormData();
+  formData.append("file", image.blob, `${uid}-kyc-selfie.jpg`);
+  formData.append("upload_preset", uploadPreset);
+  formData.append("folder", `users/${uid}/profile/verified`);
+
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+    method: "POST",
+    body: formData,
+  });
+  const payload = await response.json().catch(() => null) as { secure_url?: unknown } | null;
+
+  if (!response.ok || typeof payload?.secure_url !== "string") {
+    logger.warn("verified selfie cloudinary upload failed", {
+      uid,
+      applicantId: input.applicantId ?? null,
+      status: response.status,
+    });
+    return null;
+  }
+
+  logger.info("verified selfie cloudinary upload succeeded", {
+    uid,
+    applicantId: input.applicantId ?? null,
+    status: response.status,
+  });
+
+  return payload.secure_url;
 };
 
 const verifyWebhookDigest = (rawBody: Buffer, headers: Record<string, string | string[] | undefined>) => {
@@ -97,8 +266,7 @@ const verifyWebhookDigest = (rawBody: Buffer, headers: Record<string, string | s
   const digestAlg = headers["x-payload-digest-alg"];
 
   if (!digest) {
-    // Configure a webhook secret in Sumsub to enforce signed callbacks.
-    return true;
+    return false;
   }
 
   const secret = process.env.SUMSUB_WEBHOOK_SECRET ?? process.env.SUMSUB_SECRET_KEY;
@@ -116,6 +284,10 @@ const verifyWebhookDigest = (rawBody: Buffer, headers: Record<string, string | s
         : "sha256";
   const expected = crypto.createHmac(algorithm, secret).update(rawBody).digest("hex");
   const actual = Array.isArray(digest) ? digest[0] : digest;
+
+  if (!actual || Buffer.byteLength(expected) !== Buffer.byteLength(actual)) {
+    return false;
+  }
 
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
 };
@@ -156,6 +328,242 @@ const mapSumsubStatus = (payload: SumsubWebhookPayload) => {
   };
 };
 
+const getApplicantImageMetadata = async (applicantId: string) =>
+  requestSumsub<SumsubImageMetadataResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/metadata/resources`,
+  )
+    .then((metadata) => {
+      logger.info("sumsub image metadata loaded", {
+        applicantId,
+        resourcesCount: Array.isArray(metadata?.items) ? metadata.items.length : 0,
+      });
+      return metadata;
+    })
+    .catch((error) => {
+      logger.warn("sumsub image metadata unavailable", {
+        applicantId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+
+const getResourceImageId = (item: SumsubImageResource | null | undefined) =>
+  typeof item?.id === "string" && item.id.trim()
+    ? item.id.trim()
+    : typeof item?.imageId === "string" && item.imageId.trim()
+      ? item.imageId.trim()
+      : "";
+
+const getResourceInspectionId = (item: SumsubImageResource | null | undefined) =>
+  typeof item?.inspectionId === "string" && item.inspectionId.trim() ? item.inspectionId.trim() : "";
+
+const getResourceKind = (item: SumsubImageResource | null | undefined) =>
+  [
+    item?.idDocDef?.idDocType,
+    item?.source,
+    item?.type,
+    item?.name,
+    item?.fileType,
+    item?.mimeType,
+  ]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join(" ")
+    .toUpperCase();
+
+const getResourceReviewAnswer = (item: SumsubImageResource | null | undefined) =>
+  item?.reviewResult?.reviewAnswer?.toUpperCase() ?? null;
+
+const isSelfieLikeResource = (item: SumsubImageResource) => {
+  const kind = getResourceKind(item);
+  const source = item.source?.toLowerCase();
+  const idDocType = item.idDocDef?.idDocType?.toUpperCase();
+
+  return (
+    idDocType === "SELFIE" ||
+    idDocType === "VIDEO_SELFIE" ||
+    source === "liveness" ||
+    source === "videoidentsnapshot" ||
+    source === "videoident" ||
+    source === "applicantphoto" ||
+    source === "applicant_photo" ||
+    kind.includes("SELFIE") ||
+    kind.includes("LIVENESS") ||
+    kind.includes("FACE") ||
+    kind.includes("VIDEOIDENTSNAPSHOT") ||
+    kind.includes("APPLICANT_PHOTO") ||
+    kind.includes("APPLICANT PHOTO")
+  );
+};
+
+const getSelfieResourceScore = (item: SumsubImageResource) => {
+  const kind = getResourceKind(item);
+  const reviewAnswer = getResourceReviewAnswer(item);
+  let score = 0;
+
+  if (reviewAnswer === "GREEN") {
+    score += 100;
+  }
+  if (kind.includes("SELFIE")) {
+    score += 50;
+  }
+  if (kind.includes("LIVENESS")) {
+    score += 40;
+  }
+  if (kind.includes("VIDEOIDENTSNAPSHOT") || kind.includes("VIDEOIDENT")) {
+    score += 30;
+  }
+  if (kind.includes("FACE")) {
+    score += 20;
+  }
+  if (kind.includes("APPLICANT_PHOTO") || kind.includes("APPLICANT PHOTO")) {
+    score += 10;
+  }
+
+  return score;
+};
+
+const describeSumsubImageResources = (metadata: SumsubImageMetadataResponse | null) => {
+  const items = Array.isArray(metadata?.items) ? metadata.items : [];
+
+  return items.map((item, index) => ({
+    index,
+    imageId: getResourceImageId(item) || null,
+    id: item.id ?? null,
+    previewId: item.previewId ?? null,
+    inspectionId: item.inspectionId ?? null,
+    attemptId: item.attemptId ?? null,
+    source: item.source ?? null,
+    type: item.type ?? null,
+    name: item.name ?? null,
+    idDocType: item.idDocDef?.idDocType ?? null,
+    reviewAnswer: item.reviewResult?.reviewAnswer ?? null,
+    deactivated: item.deactivated ?? null,
+    selfieCandidate: item.deactivated !== true && Boolean(getResourceImageId(item)) && isSelfieLikeResource(item),
+    keys: Object.keys(item).slice(0, 20),
+  }));
+};
+
+const getApprovedSelfieResource = (metadata: SumsubImageMetadataResponse | null) => {
+  const items = Array.isArray(metadata?.items) ? metadata.items : [];
+  const candidates = items
+    .filter((item) => item.deactivated !== true && Boolean(getResourceImageId(item)) && isSelfieLikeResource(item))
+    .sort((a, b) => getSelfieResourceScore(b) - getSelfieResourceScore(a));
+
+  return candidates[0] ?? null;
+};
+
+const syncVerifiedSelfieFromSumsub = async (uid: string) => {
+  const userRef = db.collection("users").doc(uid);
+  const userSnapshot = await userRef.get();
+  const user = userSnapshot.data() ?? {};
+
+  if (
+    user.role !== "worker" ||
+    user.verificationStatus !== "approved" ||
+    user.isIdentityVerified !== true ||
+    user.kycProvider !== "sumsub"
+  ) {
+    throw new HttpsError("failed-precondition", "La cuenta no tiene KYC Sumsub aprobado.");
+  }
+
+  const applicantIdFromProfile =
+    typeof user.applicantId === "string" && user.applicantId.trim()
+      ? user.applicantId.trim()
+      : typeof user.kycSessionId === "string" && user.kycSessionId.trim()
+        ? user.kycSessionId.trim()
+        : "";
+  const applicant = applicantIdFromProfile ? null : await getApplicantByExternalUserId(uid);
+  const applicantId = applicantIdFromProfile || applicant?.id || "";
+
+  if (!applicantId) {
+    throw new HttpsError("not-found", "No encontramos applicantId de Sumsub para esta cuenta.");
+  }
+
+  const selfieMetadata = await getApplicantImageMetadata(applicantId);
+  const approvedSelfieResource = getApprovedSelfieResource(selfieMetadata);
+  const approvedSelfieImageId = getResourceImageId(approvedSelfieResource);
+
+  if (!approvedSelfieImageId) {
+    logger.warn("Sumsub no devolvio selfie descargable para este applicant.", {
+      uid,
+      applicantId,
+      resourcesCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+    });
+    const update = {
+      verifiedSelfieResource: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    await userRef.set(update, { merge: true });
+
+    return {
+      synced: false,
+      applicantId,
+      reason: "approved-selfie-resource-not-found",
+      verifiedSelfieUrl: null,
+    };
+  }
+
+  const verifiedSelfieUrl = await uploadVerifiedSelfieToCloudinary(uid, {
+    applicantId,
+    inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+    imageId: approvedSelfieImageId,
+    resourceType: approvedSelfieResource.idDocDef?.idDocType ?? approvedSelfieResource.source ?? null,
+  });
+  const verifiedSelfieResource = {
+    provider: "sumsub",
+    applicantId,
+    inspectionId: getResourceInspectionId(approvedSelfieResource) || null,
+    imageId: approvedSelfieImageId,
+    previewId: approvedSelfieResource.previewId ?? null,
+    source: approvedSelfieResource.source ?? null,
+    idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+  };
+
+  if (!verifiedSelfieUrl) {
+    logger.warn("Sumsub selfie found but download/upload failed.", {
+      uid,
+      applicantId,
+      verifiedSelfieResource,
+    });
+    await userRef.set({
+      verifiedSelfieResource,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    return {
+      synced: false,
+      applicantId,
+      reason: "selfie-download-or-upload-failed",
+      verifiedSelfieUrl: null,
+      verifiedSelfieResource,
+    };
+  }
+
+  const update = {
+    verifiedSelfieUrl,
+    profilePhotoUrl: verifiedSelfieUrl,
+    profilePhotoURL: verifiedSelfieUrl,
+    photoURL: verifiedSelfieUrl,
+    avatarSource: "kyc_selfie",
+    verifiedSelfieResource,
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  const batch = db.batch();
+
+  batch.set(userRef, update, { merge: true });
+  batch.set(db.collection("publicProfiles").doc(uid), update, { merge: true });
+  await batch.commit();
+
+  return {
+    synced: true,
+    applicantId,
+    verifiedSelfieUrl,
+    verifiedSelfieResource,
+  };
+};
+
 const savePayloadSummary = async (uid: string, payload: SumsubWebhookPayload) => {
   const summary = {
     provider: "sumsub",
@@ -168,6 +576,7 @@ const savePayloadSummary = async (uid: string, payload: SumsubWebhookPayload) =>
     reviewRejectType: payload.reviewResult?.reviewRejectType ?? null,
     rejectLabels: payload.reviewResult?.rejectLabels ?? null,
     sandboxMode: payload.sandboxMode ?? null,
+    autoApproveSumsubWebhook,
     receivedAt: FieldValue.serverTimestamp(),
   };
   const payloadRef = db.collection("kycExternalPayloads").doc();
@@ -192,8 +601,70 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
   const reviewedAt = FieldValue.serverTimestamp();
   const verifiedAt = mapped.verificationStatus === "approved" ? FieldValue.serverTimestamp() : null;
   const applicantId = payload.applicantId ?? payload.inspectionId ?? uid;
+  const selfieMetadata =
+    mapped.verificationStatus === "approved" && applicantId ? await getApplicantImageMetadata(applicantId) : null;
+  const approvedSelfieResource = getApprovedSelfieResource(selfieMetadata);
+  const approvedSelfieImageId = getResourceImageId(approvedSelfieResource);
+  if (mapped.verificationStatus === "approved") {
+    logger.info("sumsub verified selfie lookup", {
+      uid,
+      applicantId,
+      inspectionId: payload.inspectionId ?? approvedSelfieResource?.inspectionId ?? null,
+      metadataItemsCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+      foundApprovedSelfie: Boolean(approvedSelfieImageId),
+      selfieResource: approvedSelfieResource
+        ? {
+            imageId: approvedSelfieImageId || null,
+            inspectionId: approvedSelfieResource.inspectionId ?? null,
+            source: approvedSelfieResource.source ?? null,
+            type: approvedSelfieResource.type ?? null,
+            name: approvedSelfieResource.name ?? null,
+            idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+            reviewAnswer: approvedSelfieResource.reviewResult?.reviewAnswer ?? null,
+          }
+        : null,
+    });
+    if (!approvedSelfieImageId) {
+      logger.warn("Sumsub no devolvio selfie descargable para este applicant.", {
+        uid,
+        applicantId,
+        resourcesCount: Array.isArray(selfieMetadata?.items) ? selfieMetadata.items.length : 0,
+      });
+    }
+  }
+  const currentUserSnapshot = await db.collection("users").doc(uid).get();
+  const currentUser = currentUserSnapshot.data() ?? {};
+  const existingVerifiedSelfieUrl =
+    typeof currentUser.verifiedSelfieUrl === "string" && currentUser.verifiedSelfieUrl.trim()
+      ? currentUser.verifiedSelfieUrl.trim()
+      : "";
+  const downloadedVerifiedSelfieUrl = approvedSelfieResource
+    ? await uploadVerifiedSelfieToCloudinary(uid, {
+        applicantId,
+        inspectionId: payload.inspectionId ?? (getResourceInspectionId(approvedSelfieResource) || null),
+        imageId: approvedSelfieImageId || null,
+        resourceType: approvedSelfieResource.idDocDef?.idDocType ?? approvedSelfieResource.source ?? null,
+      })
+    : null;
+  if (mapped.verificationStatus === "approved") {
+    logger.info("sumsub verified selfie sync result", {
+      uid,
+      applicantId,
+      inspectionId: payload.inspectionId ?? approvedSelfieResource?.inspectionId ?? null,
+      foundApprovedSelfie: Boolean(approvedSelfieImageId),
+      uploadedToCloudinary: Boolean(downloadedVerifiedSelfieUrl),
+      finalUrl: downloadedVerifiedSelfieUrl ?? existingVerifiedSelfieUrl ?? null,
+      reason: !approvedSelfieImageId
+        ? "approved-selfie-resource-not-found"
+        : !downloadedVerifiedSelfieUrl
+          ? "selfie-download-or-upload-failed"
+          : "synced",
+    });
+  }
+  const nextProfilePhotoUrl = downloadedVerifiedSelfieUrl ?? existingVerifiedSelfieUrl;
   const update = {
     kycProvider: "sumsub",
+    kycExternalUserId: uid,
     kycStatus: mapped.kycStatus,
     verificationStatus: mapped.verificationStatus,
     kycSessionId: applicantId,
@@ -202,6 +673,27 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
     canWork: mapped.canWork,
     reviewedAt,
     verifiedAt,
+    verifiedSelfieUrl: nextProfilePhotoUrl || null,
+    profilePhotoUrl: nextProfilePhotoUrl || (typeof currentUser.profilePhotoUrl === "string" ? currentUser.profilePhotoUrl : ""),
+    profilePhotoURL: nextProfilePhotoUrl || (typeof currentUser.profilePhotoURL === "string" ? currentUser.profilePhotoURL : ""),
+    photoURL: nextProfilePhotoUrl || (typeof currentUser.photoURL === "string" ? currentUser.photoURL : ""),
+    avatarSource:
+      mapped.verificationStatus === "approved" && nextProfilePhotoUrl
+        ? "kyc_selfie"
+        : typeof currentUser.avatarSource === "string"
+          ? currentUser.avatarSource
+          : null,
+    verifiedSelfieResource: approvedSelfieResource
+      ? {
+          provider: "sumsub",
+          applicantId,
+          inspectionId: payload.inspectionId ?? (getResourceInspectionId(approvedSelfieResource) || null),
+          imageId: approvedSelfieImageId || null,
+          previewId: approvedSelfieResource.previewId ?? null,
+          source: approvedSelfieResource.source ?? null,
+          idDocType: approvedSelfieResource.idDocDef?.idDocType ?? null,
+        }
+      : null,
     rejectionReason: mapped.rejectionReason,
     lastKycPayloadSummary: payloadInfo.summary,
     externalVerificationPayload: {
@@ -213,6 +705,22 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
   const batch = db.batch();
 
   batch.set(db.collection("users").doc(uid), update, { merge: true });
+  if (mapped.verificationStatus === "approved") {
+    const publicProfilePhotoPayload = nextProfilePhotoUrl
+      ? {
+          profilePhotoUrl: nextProfilePhotoUrl,
+          profilePhotoURL: nextProfilePhotoUrl,
+          photoURL: nextProfilePhotoUrl,
+          verifiedSelfieUrl: nextProfilePhotoUrl,
+          avatarSource: "kyc_selfie",
+          updatedAt: FieldValue.serverTimestamp(),
+        }
+      : {
+          verifiedSelfieResource: update.verifiedSelfieResource,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+    batch.set(db.collection("publicProfiles").doc(uid), publicProfilePhotoPayload, { merge: true });
+  }
   batch.set(
     db.collection("worker_verifications").doc(uid),
     {
@@ -253,6 +761,7 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
   await db.collection("users").doc(uid).set(
     {
       kycProvider: "sumsub",
+      kycExternalUserId: uid,
       kycStatus: "pending",
       verificationStatus: "pending",
       isIdentityVerified: false,
@@ -264,7 +773,19 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
 
   return {
     accessToken: response.token,
+    userId: uid,
+    externalUserId: uid,
   };
+});
+
+export const syncSumsubVerifiedSelfie = onCall({ region: "us-central1" }, async (request: any) => {
+  const uid = request.auth?.uid;
+
+  if (!uid) {
+    throw new HttpsError("unauthenticated", "Debes iniciar sesion para sincronizar la selfie verificada.");
+  }
+
+  return syncVerifiedSelfieFromSumsub(uid);
 });
 
 export const sumsubWebhook = onRequest({ region: "us-central1" }, async (request: any, response: any) => {
@@ -275,7 +796,7 @@ export const sumsubWebhook = onRequest({ region: "us-central1" }, async (request
 
   const rawBody = request.rawBody;
 
-  if (rawBody && !verifyWebhookDigest(rawBody, request.headers)) {
+  if (!rawBody || !verifyWebhookDigest(rawBody, request.headers)) {
     response.status(401).send("Invalid webhook signature");
     return;
   }
@@ -284,7 +805,7 @@ export const sumsubWebhook = onRequest({ region: "us-central1" }, async (request
   const uid = payload.externalUserId;
 
   if (!uid) {
-    logger.error("sumsub webhook missing externalUserId", payload);
+    logger.error("sumsub webhook missing externalUserId");
     response.status(400).send("Missing externalUserId");
     return;
   }

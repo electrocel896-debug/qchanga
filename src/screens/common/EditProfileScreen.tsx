@@ -763,6 +763,16 @@ export const EditProfileScreen = () => {
         {errors.selfieUrl ? <Text style={styles.error}>{errors.selfieUrl.message}</Text> : null}
       </View> : null}
 
+      {isIdentityLocked && profile.avatarSource === "kyc_selfie" ? (
+        <View style={styles.block}>
+          <Text style={styles.label}>Foto de perfil</Text>
+          <Text style={styles.helperText}>Foto verificada por identidad</Text>
+          <Text style={styles.helperText}>
+            Para cambiarla necesitás pasar nuevamente por verificación o contactar a soporte.
+          </Text>
+        </View>
+      ) : null}
+
       {isWorkerProfile && !isIdentityLocked ? <Controller
         control={control}
         name="gender"

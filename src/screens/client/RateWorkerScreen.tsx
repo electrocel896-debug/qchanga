@@ -4,12 +4,14 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 
 import { FormTextField } from "@/components/forms/FormTextField";
+import { ProfileAvatar } from "@/components/common/ProfileAvatar";
 import { Button } from "@/components/ui/Button";
 import { Screen } from "@/components/ui/Screen";
 import { useAuth } from "@/hooks/useAuth";
 import { ratingService } from "@/services/ratingService";
+import { userService } from "@/services/userService";
 import { colors } from "@/theme/colors";
-import { Review } from "@/types/entities";
+import { Review, UserProfile } from "@/types/entities";
 import { ClientStackScreenProps } from "@/types/navigation";
 import { CreateRatingFormValues, createRatingSchema } from "@/validation/rating.schemas";
 
@@ -20,6 +22,7 @@ export const RateWorkerScreen = ({ route, navigation }: Props) => {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [existingReview, setExistingReview] = useState<Review | null>(null);
+  const [workerProfile, setWorkerProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { control, handleSubmit, setValue, watch } = useForm<CreateRatingFormValues>({
@@ -40,12 +43,12 @@ export const RateWorkerScreen = ({ route, navigation }: Props) => {
 
       try {
         setSubmitError(null);
-        const review = await ratingService.getByJobAndReviewer(
-          route.params.jobId,
-          profile.id,
-          route.params.workerId,
-        );
+        const [review, loadedWorkerProfile] = await Promise.all([
+          ratingService.getByJobAndReviewer(route.params.jobId, profile.id, route.params.workerId),
+          userService.getPublicProfile(route.params.workerId),
+        ]);
         setExistingReview(review);
+        setWorkerProfile(loadedWorkerProfile);
       } catch (error) {
         setSubmitError(error instanceof Error ? error.message : "No se pudo cargar la calificación.");
       } finally {
@@ -97,6 +100,10 @@ export const RateWorkerScreen = ({ route, navigation }: Props) => {
     <Screen title="Calificar changero" subtitle="Disponible cuando la changa está finalizada.">
       {loading ? <Text>Cargando calificación...</Text> : null}
       {success ? <Text style={styles.success}>{success}</Text> : null}
+      <View style={styles.targetHeader}>
+        <ProfileAvatar profile={workerProfile} name={workerProfile?.fullName || "Changero"} size={52} />
+        <Text style={styles.meta}>{workerProfile?.fullName || "Changero verificado"}</Text>
+      </View>
       {existingReview ? <Text style={styles.meta}>Ya calificaste esta changa.</Text> : null}
       {!existingReview ? (
         <>
@@ -130,6 +137,11 @@ const styles = StyleSheet.create({
   starsRow: {
     flexDirection: "row",
     gap: 8,
+  },
+  targetHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
   },
   star: {
     color: colors.accent,

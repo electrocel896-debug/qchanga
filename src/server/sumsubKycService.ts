@@ -68,6 +68,11 @@ export type SumsubWebhookPayload = {
 };
 
 const SUMSUB_BASE_URL = "https://api.sumsub.com";
+const IS_PRODUCTION_RUNTIME =
+  process.env.NODE_ENV === "production" ||
+  process.env.APP_ENV === "production" ||
+  process.env.EXPO_PUBLIC_APP_ENV === "production";
+const AUTO_APPROVE_SUMSUB_SERVER = !IS_PRODUCTION_RUNTIME && process.env.AUTO_APPROVE_SUMSUB_SERVER === "true";
 
 const getAdminDb = () => {
   if (!getApps().length) {
@@ -158,7 +163,7 @@ const mapSumsubStatus = (
   isIdentityVerified: boolean;
   canWork: boolean;
 } => {
-  if (reviewStatus === "completed" && reviewAnswer === "GREEN") {
+  if (reviewStatus === "completed" && reviewAnswer === "GREEN" && AUTO_APPROVE_SUMSUB_SERVER) {
     return {
       kycStatus: "approved",
       verificationStatus: "approved",
@@ -220,6 +225,7 @@ const updateUserKycState = async (
   await db.collection("users").doc(userId).set(
     {
       kycProvider: "sumsub",
+      kycExternalUserId: userId,
       kycSessionId: input.applicantId ?? userId,
       kycStatus: input.status.kycStatus,
       kycScore: input.score,
@@ -261,6 +267,7 @@ export const createVerificationSession = async (userId: string): Promise<SumsubV
   await db.collection("users").doc(userId).set(
     {
       kycProvider: "sumsub",
+      kycExternalUserId: userId,
       kycSessionId: applicantId ?? userId,
       kycStatus: "pending",
       verificationStatus: "pending",

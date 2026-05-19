@@ -1,4 +1,5 @@
 import { auth } from "@/config/firebase";
+import { appConfig } from "@/config/env";
 import { KycStatus } from "@/types/entities";
 
 export type KycProvider = "sid-renaper" | "sumsub" | "didit" | "veridas" | "verifik" | "nosis-vid" | "manual";
@@ -55,7 +56,7 @@ export type IdentityVerificationService = {
   handleWebhook(payload: IdentityVerificationWebhookPayload): Promise<IdentityVerificationResult>;
 };
 
-const apiBaseUrl = process.env.EXPO_PUBLIC_QCHANGA_API_BASE_URL;
+const apiBaseUrl = appConfig.urls.apiBaseUrl;
 
 const getAuthToken = async () => {
   const token = await auth.currentUser?.getIdToken();

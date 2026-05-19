@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: qchanga-sumsub-backend
+    runtime: node
+    rootDir: dev-server
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: SUMSUB_LEVEL_NAME
+        value: QCHANGA-DNI-SELFIE
+      - key: SUMSUB_BASE_URL
+        value: https://api.sumsub.com
+      - key: DEV_SKIP_FIREBASE_ADMIN_AUTH
+        value: "false"
+      - key: SUMSUB_APP_TOKEN
+        sync: false
+      - key: SUMSUB_SECRET_KEY
+        sync: false

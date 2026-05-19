@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useFocusEffect } from "@react-navigation/native";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Card } from "@/components/ui/Card";
@@ -8,7 +9,7 @@ import { JobWorkTimer } from "@/components/common/JobWorkTimer";
 import { Screen } from "@/components/ui/Screen";
 import { Button } from "@/components/ui/Button";
 import { PremiumDialog } from "@/components/ui/PremiumDialog";
-import { DEV_BYPASS_VERIFICATION } from "@/config/dev";
+import { appConfig } from "@/config/env";
 import { getCategoryLabel } from "@/constants/categories";
 import {
   getApplicationStatusLabel,
@@ -68,11 +69,12 @@ const canRateCompletedJob = (job: Job) =>
   (job.paymentStatus === "paid" && isJobPaymentDue(job));
 
 const REAPPLY_APPLICATION_STATUSES = ["withdrawn", "rejected", "cancelled", "completed", "skipped"];
+const CHAT_APPLICATION_STATUSES = ["accepted", "assigned", "in_progress", "completed", "cancelled"];
 const APPLY_INFO_MESSAGE =
   "Si el solicitante acepta tu postulacion, se habilitara un chat privado para coordinar la changa.\n\nEl solicitante podra iniciar y finalizar la changa desde la app para registrar el tiempo y calcular un valor estimado recomendado por Q´CHANGA.\n\nTambien podras finalizar la changa desde tu aplicacion cuando finalice o si decidis retirarte.";
 
 export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
-  const { profile } = useAuth();
+  const { profile, refreshProfile } = useAuth();
   const [job, setJob] = useState<Job | null>(null);
   const [application, setApplication] = useState<JobApplication | null>(null);
   const [clientProfile, setClientProfile] = useState<UserProfile | null>(null);
@@ -85,11 +87,17 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
   const [verificationDialogOpen, setVerificationDialogOpen] = useState(false);
   const [applyInfoDialogOpen, setApplyInfoDialogOpen] = useState(false);
   const canApplyToJobs =
-    DEV_BYPASS_VERIFICATION ||
+    appConfig.devBypassVerification ||
     (profile?.verificationStatus === "approved" && profile.canWork && profile.isIdentityVerified);
   const verificationDialogMessage =
     "Para postularte a una changa necesitás completar tu perfil y enviar tu verificación. Te vamos a pedir DNI, fecha de nacimiento, fotos del DNI, una selfie y tu consentimiento de revisión.";
   const isAssignedToCurrentWorker = Boolean(job && profile?.id && getWorkerIdFromJob(job) === profile.id);
+  const hasChatApplicationAccess = Boolean(
+    application &&
+      profile?.id &&
+      application.workerId === profile.id &&
+      CHAT_APPLICATION_STATUSES.includes(application.status),
+  );
   const canDismissAssignedJob = Boolean(
     job && isAssignedToCurrentWorker && job.status === "assigned" && !job.startedAt,
   );
@@ -97,6 +105,31 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
   useEffect(() => {
     void loadJob();
   }, [profile?.id, route.params.jobId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void (async () => {
+        const reloadedProfile = profile?.id ? await refreshProfile(profile.id).catch(() => null) : null;
+
+        console.log("[QCHANGA:workerJobDetail] profile refreshed on focus", {
+          uid: profile?.id ?? null,
+          verificationStatus: reloadedProfile?.verificationStatus ?? profile?.verificationStatus ?? null,
+          kycStatus: reloadedProfile?.kycStatus ?? profile?.kycStatus ?? null,
+          isIdentityVerified: reloadedProfile?.isIdentityVerified ?? profile?.isIdentityVerified ?? null,
+          canWork: reloadedProfile?.canWork ?? profile?.canWork ?? null,
+          canApplyToJobs:
+              appConfig.devBypassVerification ||
+            Boolean(
+              (reloadedProfile ?? profile)?.verificationStatus === "approved" &&
+                (reloadedProfile ?? profile)?.canWork &&
+                (reloadedProfile ?? profile)?.isIdentityVerified,
+            ),
+        });
+      })();
+
+      return undefined;
+    }, [profile?.id]),
+  );
 
   const loadJob = async () => {
     setLoading(true);
@@ -111,9 +144,11 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
       ]);
 
       const workerId = nextJob ? getWorkerIdFromJob(nextJob) : null;
+      const isApplicationParticipant =
+        Boolean(nextApplication && profile?.id && nextApplication.workerId === profile.id);
       const canReadJob =
         nextJob &&
-        (nextJob.status === "open" || workerId === profile?.id);
+        (nextJob.status === "open" || workerId === profile?.id || isApplicationParticipant);
 
       if (!canReadJob) {
         setSubmitError("No tienes permisos para ver esta changa.");
@@ -158,6 +193,18 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
     }
 
     if (!canApplyToJobs) {
+      console.log("[QCHANGA:workerJobDetail] apply blocked: profile not approved", {
+        uid: profile.id,
+        verificationStatus: profile.verificationStatus ?? null,
+        kycStatus: profile.kycStatus ?? null,
+        isIdentityVerified: profile.isIdentityVerified,
+        canWork: profile.canWork,
+        required: {
+          verificationStatus: "approved",
+          isIdentityVerified: true,
+          canWork: true,
+        },
+      });
       setVerificationDialogOpen(true);
       return;
     }
@@ -182,6 +229,13 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
     }
 
     if (!canApplyToJobs) {
+      console.log("[QCHANGA:workerJobDetail] submit blocked: profile not approved", {
+        uid: profile.id,
+        verificationStatus: profile.verificationStatus ?? null,
+        kycStatus: profile.kycStatus ?? null,
+        isIdentityVerified: profile.isIdentityVerified,
+        canWork: profile.canWork,
+      });
       setVerificationDialogOpen(true);
       return;
     }
@@ -396,7 +450,7 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
             </Card>
           ) : null}
 
-          {getWorkerIdFromJob(job) === profile?.id && !(job.status === "completed" && job.paymentStatus === "paid" && isJobPaymentDue(job)) ? (
+          {(getWorkerIdFromJob(job) === profile?.id || hasChatApplicationAccess) ? (
             <Button
               title="Abrir chat"
               onPress={() => navigation.navigate("JobChat", { jobId: job.id })}

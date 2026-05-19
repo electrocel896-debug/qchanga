@@ -191,6 +191,19 @@ export const applicationService = {
         workerProfile.verificationStatus !== "approved" ||
         workerProfile.isIdentityVerified !== true
       ) {
+        console.log("[QCHANGA:applicationService] applyToJob:blocked-verification", {
+          uid: auth.currentUser?.uid,
+          workerId,
+          verificationStatus: workerProfile?.verificationStatus ?? null,
+          kycStatus: workerProfile?.kycStatus ?? null,
+          isIdentityVerified: workerProfile?.isIdentityVerified ?? null,
+          canWork: workerProfile?.canWork ?? null,
+          required: {
+            verificationStatus: "approved",
+            isIdentityVerified: true,
+            canWork: true,
+          },
+        });
         throw new Error(WORKER_VERIFICATION_MESSAGE);
       }
 

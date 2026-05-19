@@ -3,6 +3,7 @@ import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text,
 import { NavigationProp, ParamListBase, useNavigation } from "@react-navigation/native";
 
 import { Button } from "@/components/ui/Button";
+import { ProfileAvatar } from "@/components/common/ProfileAvatar";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PremiumDialog } from "@/components/ui/PremiumDialog";
 import { Screen } from "@/components/ui/Screen";
@@ -14,7 +15,7 @@ import { userService } from "@/services/userService";
 import { colors } from "@/theme/colors";
 import { spacing } from "@/theme/spacing";
 import { secondaryItalic } from "@/theme/typography";
-import { Job, JobMessage } from "@/types/entities";
+import { Job, JobMessage, UserProfile } from "@/types/entities";
 
 type Props = {
   route: {
@@ -143,6 +144,7 @@ export const JobChatScreen = ({ route }: Props) => {
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [senderNamesById, setSenderNamesById] = useState<Record<string, string>>({});
+  const [senderProfilesById, setSenderProfilesById] = useState<Record<string, UserProfile | null>>({});
   const [noticeDialog, setNoticeDialog] = useState<string | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const workerId = job ? getWorkerIdFromJob(job) : null;
@@ -215,9 +217,10 @@ export const JobChatScreen = ({ route }: Props) => {
               return [
                 participantId,
                 getProfileName(participantProfile as { fullName?: string; name?: string; displayName?: string; email?: string } | null),
+                participantProfile,
               ] as const;
             } catch {
-              return [participantId, ""] as const;
+              return [participantId, "", null] as const;
             }
           }),
         );
@@ -231,6 +234,13 @@ export const JobChatScreen = ({ route }: Props) => {
               }
             });
             return nextNames;
+          });
+          setSenderProfilesById((previous) => {
+            const nextProfiles = { ...previous };
+            profiles.forEach(([participantId, , participantProfile]) => {
+              nextProfiles[participantId] = participantProfile;
+            });
+            return nextProfiles;
           });
         }
 
@@ -280,9 +290,10 @@ export const JobChatScreen = ({ route }: Props) => {
           return [
             senderId,
             getProfileName(senderProfile as { fullName?: string; name?: string; displayName?: string; email?: string } | null),
+            senderProfile,
           ] as const;
         } catch {
-          return [senderId, ""] as const;
+          return [senderId, "", null] as const;
         }
       }),
     ).then((loadedNames) => {
@@ -298,6 +309,13 @@ export const JobChatScreen = ({ route }: Props) => {
           }
         });
         return nextNames;
+      });
+      setSenderProfilesById((previous) => {
+        const nextProfiles = { ...previous };
+        loadedNames.forEach(([senderId, , senderProfile]) => {
+          nextProfiles[senderId] = senderProfile;
+        });
+        return nextProfiles;
       });
     });
 
@@ -396,19 +414,21 @@ export const JobChatScreen = ({ route }: Props) => {
           {messages.map((message) => {
             const isMine = message.senderId === profile?.id;
             const senderLabel = getSenderDisplayName(message);
+            const senderProfile = isMine ? profile : senderProfilesById[message.senderId];
 
             return (
-              <View
-                key={message.id}
-                style={[styles.messageBubble, isMine ? styles.mine : styles.theirs]}
-              >
-                <Text style={[styles.sender, isMine && styles.mineText]}>
-                  {senderLabel}
-                </Text>
-                <Text style={[styles.messageText, isMine && styles.mineText]}>{message.text}</Text>
-                <Text style={[styles.date, isMine && styles.mineText]}>
-                  {getCreatedAtLabel(message.createdAt)}
-                </Text>
+              <View key={message.id} style={[styles.messageRow, isMine && styles.mineRow]}>
+                {!isMine ? <ProfileAvatar profile={senderProfile} name={senderLabel} size={34} /> : null}
+                <View style={[styles.messageBubble, isMine ? styles.mine : styles.theirs]}>
+                  <Text style={[styles.sender, isMine && styles.mineText]}>
+                    {senderLabel}
+                  </Text>
+                  <Text style={[styles.messageText, isMine && styles.mineText]}>{message.text}</Text>
+                  <Text style={[styles.date, isMine && styles.mineText]}>
+                    {getCreatedAtLabel(message.createdAt)}
+                  </Text>
+                </View>
+                {isMine ? <ProfileAvatar profile={senderProfile} name={senderLabel} size={34} /> : null}
               </View>
             );
           })}
@@ -458,6 +478,16 @@ const styles = StyleSheet.create({
   messagesList: {
     flex: 1,
     minHeight: 0,
+  },
+  messageRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: spacing.xs,
+    alignSelf: "flex-start",
+    maxWidth: "96%",
+  },
+  mineRow: {
+    alignSelf: "flex-end",
   },
   messageBubble: {
     borderWidth: 1,

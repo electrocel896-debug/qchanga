@@ -1,20 +1,47 @@
 import { NativeModules, Platform } from "react-native";
 import { httpsCallable } from "firebase/functions";
 
+import { appConfig } from "@/config/env";
 import { auth, cloudFunctions } from "@/config/firebase";
 
 type CreateSumsubAccessTokenResponse = {
   accessToken?: string;
   token?: string;
+  payload?: {
+    accessToken?: string;
+    token?: string;
+  };
   success?: boolean;
   userId?: string;
+  externalUserId?: string;
+  applicantId?: string | null;
   levelName?: string;
+};
+
+export type SumsubStatusResponse = {
+  success?: boolean;
+  provider?: "sumsub";
+  userId?: string;
+  externalUserId?: string;
+  applicantId?: string | null;
+  reviewStatus?: string | null;
+  reviewAnswer?: string | null;
+  rejectionReason?: string | null;
+  kycStatus?: "pending" | "in_review" | "approved" | "rejected";
+  verificationStatus?: "pending" | "approved" | "rejected";
+  isIdentityVerified?: boolean;
+  canWork?: boolean;
+  approvedByBackend?: boolean;
+  approvalDecision?: unknown;
 };
 
 type SumsubMobileSdkBuilder = {
   withHandlers: (handlers: Record<string, (event: unknown) => void>) => SumsubMobileSdkBuilder;
   withDebug: (enabled: boolean) => SumsubMobileSdkBuilder;
   withLocale: (locale: string) => SumsubMobileSdkBuilder;
+  withPreferredDocumentDefinitions: (
+    preferredDocumentDefinitions: Record<string, { idDocType: string; country: string }>,
+  ) => SumsubMobileSdkBuilder;
   build: () => { launch: () => Promise<unknown> };
 };
 
@@ -57,9 +84,111 @@ const createAccessTokenCallable = httpsCallable<Record<string, never>, CreateSum
   cloudFunctions,
   "createSumsubAccessToken",
 );
-const devApiUrl = process.env.EXPO_PUBLIC_SUMSUB_DEV_API_URL?.replace(/\/$/, "");
+const syncVerifiedSelfieCallable = httpsCallable<Record<string, never>, {
+  synced?: boolean;
+  verifiedSelfieUrl?: string | null;
+  reason?: string | null;
+}>(
+  cloudFunctions,
+  "syncSumsubVerifiedSelfie",
+);
+const publicApiUrl = appConfig.urls.sumsubApiUrl;
+const devApiUrl = appConfig.urls.sumsubDevApiUrl;
+const restApiUrl = publicApiUrl ?? (appConfig.isDevelopment ? devApiUrl : undefined);
+const sumsubConsoleLog = console.log.bind(console);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+const getStringField = (value: unknown, field: string) => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const fieldValue = value[field];
+  return typeof fieldValue === "string" && fieldValue.trim().length > 0 ? fieldValue : null;
+};
+
+const getNestedPayload = (value: unknown) => {
+  if (!isRecord(value) || !isRecord(value.payload)) {
+    return null;
+  }
+
+  return value.payload;
+};
+
+const getSumsubAccessTokenFromPayload = (value: unknown) => {
+  const nestedPayload = getNestedPayload(value);
+  const candidates = [
+    { source: "accessToken", value: getStringField(value, "accessToken") },
+    { source: "token", value: getStringField(value, "token") },
+    { source: "payload.accessToken", value: getStringField(nestedPayload, "accessToken") },
+    { source: "payload.token", value: getStringField(nestedPayload, "token") },
+  ];
+  const match = candidates.find((candidate) => candidate.value);
+
+  return {
+    token: match?.value ?? null,
+    source: match?.source ?? null,
+    detectedFields: candidates.filter((candidate) => Boolean(candidate.value)).map((candidate) => candidate.source),
+  };
+};
+
+const maskToken = (value: string | null) => {
+  if (!value) {
+    return null;
+  }
+
+  return `${value.slice(0, 6)}...${value.slice(-4)}`;
+};
+
+const sanitizeSumsubAccessTokenPayload = (value: unknown) => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const nestedPayload = getNestedPayload(value);
+  return {
+    keys: Object.keys(value),
+    success: typeof value.success === "boolean" ? value.success : null,
+    message: typeof value.message === "string" ? value.message : null,
+    userId: typeof value.userId === "string" ? value.userId : null,
+    externalUserId: typeof value.externalUserId === "string" ? value.externalUserId : null,
+    applicantId: typeof value.applicantId === "string" ? value.applicantId : null,
+    levelName: typeof value.levelName === "string" ? value.levelName : null,
+    token: maskToken(getStringField(value, "token")),
+    accessToken: maskToken(getStringField(value, "accessToken")),
+    payloadKeys: nestedPayload ? Object.keys(nestedPayload) : [],
+    payloadToken: maskToken(getStringField(nestedPayload, "token")),
+    payloadAccessToken: maskToken(getStringField(nestedPayload, "accessToken")),
+  };
+};
+
+const buildKycTokenDebugV3Error = (input: {
+  endpoint: string;
+  status: number | null;
+  detectedFields: string[];
+}) => {
+  const debugDetails = [
+    "KYC TOKEN DEBUG V3",
+    `status=${input.status ?? "null"}`,
+    `detectedFields=${input.detectedFields.length > 0 ? input.detectedFields.join(",") : "none"}`,
+    `endpoint=${input.endpoint}`,
+  ].join("\n");
+
+  logSumsubDebug("[QCHANGA:sumsub] access token debug details", debugDetails);
+
+  return "No pudimos iniciar la verificaci\u00f3n. Intent\u00e1 nuevamente.";
+};
+
 const developmentBuildRequiredMessage =
   "Para iniciar Sumsub necesitás abrir la app desde una Development Build, no desde Expo Go.";
+
+const logSumsubDebug = (...args: unknown[]) => {
+  if (appConfig.enableDebugLogs || restApiUrl) {
+    sumsubConsoleLog(...args);
+  }
+};
 
 const isNativeSumsubSdkAvailable = () => Platform.OS !== "web" && Boolean(NativeModules.SNSMobileSDKModule);
 
@@ -130,22 +259,32 @@ const ensureSumsubContainer = () => {
 export const sumsubKycClient = {
   getDiagnosticsConfig() {
     return {
+      apiUrl: publicApiUrl ?? null,
       devApiUrl: devApiUrl ?? null,
-      isDev: __DEV__,
+      isDev: appConfig.isDevelopment,
       isNativeSdkAvailable: isNativeSumsubSdkAvailable(),
     };
   },
 
   async createSumsubAccessToken() {
-    if (__DEV__) {
-      if (!devApiUrl) {
+    if (restApiUrl) {
+      if (appConfig.isDevelopment && !devApiUrl && !publicApiUrl) {
         throw new Error("EXPO_PUBLIC_SUMSUB_DEV_API_URL está undefined. Reiniciá Expo con la variable configurada.");
       }
 
       const uid = auth.currentUser?.uid ?? null;
+      const requestUid = uid ?? (appConfig.isDevelopment ? "dev-local-user" : null);
 
-      console.log("[QCHANGA:sumsub] local backend url", devApiUrl);
-      console.log("[QCHANGA:sumsub] uid", uid);
+      logSumsubDebug("[QCHANGA:sumsub] using REST KYC backend", {
+        backendMode: publicApiUrl ? "public" : "development",
+        hasApiUrl: Boolean(restApiUrl),
+        uid,
+        requestUid,
+      });
+
+      if (!requestUid) {
+        throw new Error("No hay usuario Firebase autenticado para iniciar Sumsub.");
+      }
 
       const idToken = await auth.currentUser?.getIdToken();
 
@@ -153,9 +292,16 @@ export const sumsubKycClient = {
         throw new Error("No hay sesion Firebase para iniciar Sumsub.");
       }
 
-      const finalUrl = `${devApiUrl}/sumsub/access-token`;
+      logSumsubDebug("[QCHANGA:sumsub] firebase id token available", {
+        uid: requestUid,
+        hasIdToken: Boolean(idToken),
+      });
 
-      console.log("[QCHANGA:sumsub] final access-token url", finalUrl);
+      const finalUrl = `${restApiUrl}/sumsub/access-token`;
+
+      logSumsubDebug("[QCHANGA:sumsub] final access-token endpoint", {
+        url: finalUrl,
+      });
 
       const response = await fetch(finalUrl, {
         method: "POST",
@@ -163,54 +309,127 @@ export const sumsubKycClient = {
           Authorization: `Bearer ${idToken}`,
           "Content-Type": "application/json",
         },
+        body: JSON.stringify({ uid: requestUid }),
       });
       const payload = await response.json().catch(() => null);
+      const tokenResult = getSumsubAccessTokenFromPayload(payload);
 
-      console.log("[QCHANGA:sumsub] http status", response.status);
-      console.log("[QCHANGA:sumsub] response summary", {
+      logSumsubDebug("[QCHANGA:sumsub] access-token response", {
+        url: finalUrl,
+        httpStatus: response.status,
+        ok: response.ok,
+        json: sanitizeSumsubAccessTokenPayload(payload),
         success: payload && typeof payload.success === "boolean" ? payload.success : null,
-        hasAccessToken: Boolean(
-          payload && (typeof payload.accessToken === "string" || typeof payload.token === "string"),
-        ),
+        hasAccessToken: Boolean(tokenResult.token),
+        accessTokenSource: tokenResult.source,
+        detectedTokenFields: tokenResult.detectedFields,
         userId: payload && typeof payload.userId === "string" ? payload.userId : null,
+        externalUserId: payload && typeof payload.externalUserId === "string" ? payload.externalUserId : null,
+        applicantId: payload && typeof payload.applicantId === "string" ? payload.applicantId : null,
         levelName: payload && typeof payload.levelName === "string" ? payload.levelName : null,
         message: payload && typeof payload.message === "string" ? payload.message : null,
       });
 
-      const accessToken =
-        payload && typeof payload.token === "string"
-          ? payload.token
-          : payload && typeof payload.accessToken === "string"
-            ? payload.accessToken
-            : null;
+      const responseUserId = payload && typeof payload.userId === "string" ? payload.userId : null;
+      const responseExternalUserId =
+        payload && typeof payload.externalUserId === "string" ? payload.externalUserId : null;
+
+      if (
+        uid &&
+        ((responseUserId && responseUserId !== uid) || (responseExternalUserId && responseExternalUserId !== uid))
+      ) {
+        throw new Error("Sumsub devolvió un userId distinto al usuario autenticado. Verificación bloqueada.");
+      }
+
+      const accessToken = tokenResult.token;
 
       if (!response.ok || !accessToken) {
+        logSumsubDebug("[QCHANGA:sumsub] access token missing or backend error", {
+          uid: requestUid,
+          httpStatus: response.status,
+          hasAccessToken: Boolean(accessToken),
+          detectedTokenFields: tokenResult.detectedFields,
+          responseJson: sanitizeSumsubAccessTokenPayload(payload),
+        });
         throw new Error(
           payload && typeof payload.message === "string"
             ? payload.message
-            : "No se pudo obtener accessToken local de Sumsub.",
+            : buildKycTokenDebugV3Error({
+                endpoint: finalUrl,
+                status: response.status,
+                detectedFields: tokenResult.detectedFields,
+              }),
         );
       }
+
+      logSumsubDebug("[QCHANGA:sumsub] access token received", {
+        uid: requestUid,
+        hasAccessToken: Boolean(accessToken),
+        accessTokenSource: tokenResult.source,
+        accessTokenPreview: maskToken(accessToken),
+        responseUserId,
+        responseExternalUserId,
+        responseApplicantId: payload && typeof payload.applicantId === "string" ? payload.applicantId : null,
+      });
 
       return accessToken;
     }
 
+    logSumsubDebug("[QCHANGA:sumsub] calling firebase function createSumsubAccessToken", {
+      uid: auth.currentUser?.uid ?? null,
+    });
     const response = await createAccessTokenCallable({});
-    return response.data.token ?? response.data.accessToken;
+    const uid = auth.currentUser?.uid ?? null;
+    const tokenResult = getSumsubAccessTokenFromPayload(response.data);
+    logSumsubDebug("[QCHANGA:sumsub] firebase function token response", {
+      uid,
+      hasAccessToken: Boolean(tokenResult.token),
+      accessTokenSource: tokenResult.source,
+      detectedTokenFields: tokenResult.detectedFields,
+      userId: response.data.userId ?? null,
+      externalUserId: response.data.externalUserId ?? null,
+      applicantId: response.data.applicantId ?? null,
+      levelName: response.data.levelName ?? null,
+    });
+
+    if (!uid) {
+      throw new Error("No hay usuario Firebase autenticado para iniciar Sumsub.");
+    }
+
+    if (
+      (response.data.userId && response.data.userId !== uid) ||
+      (response.data.externalUserId && response.data.externalUserId !== uid)
+    ) {
+      throw new Error("Sumsub devolvió un userId distinto al usuario autenticado. Verificación bloqueada.");
+    }
+
+    if (!tokenResult.token) {
+      throw new Error(
+        buildKycTokenDebugV3Error({
+          endpoint: "firebase-functions:createSumsubAccessToken",
+          status: null,
+          detectedFields: tokenResult.detectedFields,
+        }),
+      );
+    }
+
+    return tokenResult.token;
   },
 
   async createSumsubAccessTokenWithDiagnostics() {
     const config = this.getDiagnosticsConfig();
     const uid = auth.currentUser?.uid ?? null;
 
-    if (__DEV__ && devApiUrl) {
-      console.log("[QCHANGA:sumsub] using local dev backend", {
-        backendUrl: devApiUrl,
+    if (restApiUrl) {
+      logSumsubDebug("[QCHANGA:sumsub] using REST KYC backend", {
+        backendMode: publicApiUrl ? "public" : "development",
+        hasBackendUrl: Boolean(restApiUrl),
         uid,
       });
     } else {
-      console.log("[QCHANGA:sumsub] using firebase callable", {
+      logSumsubDebug("[QCHANGA:sumsub] using firebase callable", {
         uid,
+        hasApiUrl: Boolean(config.apiUrl),
         hasDevApiUrl: Boolean(config.devApiUrl),
       });
     }
@@ -220,10 +439,10 @@ export const sumsubKycClient = {
     return {
       accessToken,
       diagnostics: {
-        backendUrl: devApiUrl ?? "firebase-functions:createSumsubAccessToken",
+        backendUrl: restApiUrl ?? "firebase-functions:createSumsubAccessToken",
         uid,
-        httpStatus: __DEV__ && devApiUrl ? 200 : null,
-        usedLocalBackend: Boolean(__DEV__ && devApiUrl),
+        httpStatus: restApiUrl ? 200 : null,
+        usedLocalBackend: Boolean(restApiUrl && !publicApiUrl),
         hasAccessToken: Boolean(accessToken),
       } satisfies SumsubTokenDiagnostics,
     };
@@ -236,13 +455,17 @@ export const sumsubKycClient = {
 
     const finalUrl = `${devApiUrl}/health`;
 
-    console.log("[QCHANGA:sumsub] final health url", finalUrl);
+    logSumsubDebug("[QCHANGA:sumsub] final health endpoint", {
+      hasUrl: Boolean(finalUrl),
+    });
 
     const response = await fetch(finalUrl);
     const payload = await response.json().catch(() => null);
 
-    console.log("[QCHANGA:sumsub] health status", response.status);
-    console.log("[QCHANGA:sumsub] health response", payload);
+    logSumsubDebug("[QCHANGA:sumsub] health response", {
+      httpStatus: response.status,
+      ok: payload?.ok === true,
+    });
 
     if (!response.ok || !payload || payload.ok !== true) {
       throw new Error(`Health check fallo. HTTP ${response.status}`);
@@ -251,31 +474,162 @@ export const sumsubKycClient = {
     return payload as SumsubDevHealthResponse;
   },
 
+  async getSumsubStatusAfterSdk() {
+    if (!restApiUrl) {
+      logSumsubDebug("[QCHANGA:sumsub] skipping REST status check", {
+        isDev: appConfig.isDevelopment,
+        hasApiUrl: Boolean(publicApiUrl),
+        hasDevApiUrl: Boolean(devApiUrl),
+      });
+      return null;
+    }
+
+    const uid = auth.currentUser?.uid ?? null;
+    const idToken = await auth.currentUser?.getIdToken();
+
+    if (!uid) {
+      throw new Error("No hay usuario Firebase autenticado para consultar el estado de Sumsub.");
+    }
+
+    if (!idToken) {
+      throw new Error("No hay sesion Firebase para consultar el estado de Sumsub.");
+    }
+
+    const finalUrl = `${restApiUrl}/sumsub/status`;
+
+    logSumsubDebug("[QCHANGA:sumsub] status endpoint", {
+      uid,
+      hasIdToken: Boolean(idToken),
+    });
+
+    const response = await fetch(finalUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ uid }),
+    });
+    const payload = await response.json().catch(() => null);
+
+    logSumsubDebug("[QCHANGA:sumsub] status response", {
+      uid,
+      httpStatus: response.status,
+      hasPayload: Boolean(payload),
+      verificationStatus: payload && typeof payload.verificationStatus === "string" ? payload.verificationStatus : null,
+    });
+
+    const responseUserId = payload && typeof payload.userId === "string" ? payload.userId : null;
+    const responseExternalUserId =
+      payload && typeof payload.externalUserId === "string" ? payload.externalUserId : null;
+
+    if ((responseUserId && responseUserId !== uid) || (responseExternalUserId && responseExternalUserId !== uid)) {
+      throw new Error("Sumsub devolvió un estado de otro usuario. Verificación bloqueada.");
+    }
+
+    if (!response.ok) {
+      throw new Error(
+        payload && typeof payload.message === "string"
+          ? payload.message
+          : "No se pudo consultar el estado de Sumsub.",
+      );
+    }
+
+    return payload as SumsubStatusResponse;
+  },
+
+  async syncVerifiedSelfie() {
+    const uid = auth.currentUser?.uid ?? null;
+
+    if (!uid) {
+      throw new Error("No hay usuario Firebase autenticado para sincronizar la selfie.");
+    }
+
+    if (restApiUrl) {
+      const idToken = await auth.currentUser?.getIdToken();
+
+      if (!idToken) {
+        throw new Error("No hay sesion Firebase para sincronizar la selfie.");
+      }
+
+      const response = await fetch(`${restApiUrl}/sumsub/sync-selfie`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ uid }),
+      });
+      const payload = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        throw new Error(
+          payload && typeof payload.message === "string"
+            ? payload.message
+            : "No se pudo sincronizar la selfie verificada.",
+        );
+      }
+
+      return payload as {
+        success?: boolean;
+        synced?: boolean;
+        verifiedSelfieUrl?: string | null;
+        reason?: string | null;
+      };
+    }
+
+    const response = await syncVerifiedSelfieCallable({});
+    return response.data;
+  },
+
   async launchSumsubFlow() {
     const { accessToken } = await this.createSumsubAccessTokenWithDiagnostics();
+    logSumsubDebug("[QCHANGA:sumsub] launching SDK with access token", {
+      hasAccessToken: Boolean(accessToken),
+      isNativeSdkAvailable: isNativeSumsubSdkAvailable(),
+      platform: Platform.OS,
+    });
     return this.launchSumsubFlowWithAccessToken(accessToken);
   },
 
   async launchSumsubFlowWithAccessToken(accessToken: string) {
     if (Platform.OS !== "web") {
+      logSumsubDebug("[QCHANGA:sumsub] opening native Sumsub SDK", {
+        hasAccessToken: Boolean(accessToken),
+        isNativeSdkAvailable: isNativeSumsubSdkAvailable(),
+      });
       const snsMobileSdk = getNativeSumsubSdk()
         .init(accessToken, () => this.createSumsubAccessToken())
         .withHandlers({
           onStatusChanged: (event) => {
-            console.log("[QCHANGA:sumsub] mobile status", event);
+            logSumsubDebug("[QCHANGA:sumsub] mobile status", event);
           },
           onEvent: (event) => {
-            console.log("[QCHANGA:sumsub] mobile event", event);
+            logSumsubDebug("[QCHANGA:sumsub] mobile event", event);
           },
           onLog: (event) => {
-            console.log("[QCHANGA:sumsub] mobile log", event);
+            logSumsubDebug("[QCHANGA:sumsub] mobile log", event);
           },
         })
-        .withDebug(__DEV__)
+        .withDebug(appConfig.enableDebugLogs)
         .withLocale("es")
+        // Sumsub RN 1.44.0 does not expose JS flags for manual crop/review
+        // such as disableManualCrop, disableReview or autoCapture. The most
+        // automatic document flow is controlled by the Sumsub verification
+        // level; here we only preselect the expected document when supported.
+        .withPreferredDocumentDefinitions({
+          IDENTITY: {
+            idDocType: "ID_CARD",
+            country: "ARG",
+          },
+        })
         .build();
 
-      return snsMobileSdk.launch();
+      const result = await snsMobileSdk.launch();
+      logSumsubDebug("[QCHANGA:sumsub] native SDK launch completed", {
+        hasResult: Boolean(result),
+      });
+      return result;
     }
 
     await loadSumsubWebSdkScript();

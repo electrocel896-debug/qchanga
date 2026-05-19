@@ -1,5 +1,12 @@
 node_modules
 .expo
 .env
+.env.*
+!.env.example
 dist
 build
+firebase-service-account.json
+*-service-account.json
+*serviceAccount*.json
+service-account*.json
+google-application-credentials*.json

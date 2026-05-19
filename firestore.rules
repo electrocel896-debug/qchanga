@@ -15,6 +15,70 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin";
     }
 
+    function isJobOwner(jobData) {
+      return signedIn() && jobData.clientId == request.auth.uid;
+    }
+
+    function isJobWorker(jobData) {
+      return signedIn()
+        && (
+          jobData.selectedWorkerId == request.auth.uid
+          || jobData.assignedWorkerId == request.auth.uid
+          || jobData.activeWorkerId == request.auth.uid
+        );
+    }
+
+    function isJobParticipant(jobData) {
+      return isJobOwner(jobData) || isJobWorker(jobData);
+    }
+
+    function isOpenJob(jobData) {
+      return jobData.status == "open";
+    }
+
+    function jobExists(jobId) {
+      return exists(/databases/$(database)/documents/jobs/$(jobId));
+    }
+
+    function jobData(jobId) {
+      return get(/databases/$(database)/documents/jobs/$(jobId)).data;
+    }
+
+    function isJobOwnerById(jobId) {
+      return jobExists(jobId) && isJobOwner(jobData(jobId));
+    }
+
+    function isJobParticipantById(jobId) {
+      return jobExists(jobId) && isJobParticipant(jobData(jobId));
+    }
+
+    function isJobApplicantById(jobId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/applications/$(jobId + "_" + request.auth.uid))
+        && get(/databases/$(database)/documents/applications/$(jobId + "_" + request.auth.uid)).data.workerId == request.auth.uid;
+    }
+
+    function isNotificationRecipient() {
+      return signedIn()
+        && resource.data.userId == request.auth.uid;
+    }
+
+    function isNotificationCreateAllowed() {
+      return signedIn()
+        && request.resource.data.userId is string
+        && (
+          request.resource.data.userId == request.auth.uid
+          || (
+            request.resource.data.jobId is string
+            && isJobParticipantById(request.resource.data.jobId)
+          )
+          || (
+            request.resource.data.relatedJobId is string
+            && isJobParticipantById(request.resource.data.relatedJobId)
+          )
+        );
+    }
+
     function updatesOnlyReputation() {
       return request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly(["averageRating", "reviewsCount", "ratingsCount", "updatedAt"]);
@@ -23,9 +87,19 @@ service cloud.firestore {
     function publicProfileKeysOnly() {
       return request.resource.data.keys().hasOnly([
         "id",
+        "displayName",
+        "name",
+        "firstName",
+        "lastName",
         "fullName",
         "role",
+        "phone",
+        "zone",
         "profilePhotoUrl",
+        "profilePhotoURL",
+        "photoURL",
+        "verifiedSelfieUrl",
+        "avatarSource",
         "bio",
         "city",
         "categories",
@@ -33,6 +107,14 @@ service cloud.firestore {
         "averageRating",
         "ratingsCount",
         "reviewsCount",
+        "workerTotalEarned",
+        "workerWorkedMinutes",
+        "workerCompletedJobsCount",
+        "workerAverageRating",
+        "workerReviewsCount",
+        "workerFulfillmentRate",
+        "workerLastJobTitle",
+        "workerLastJobDate",
         "accountStatus",
         "createdAt",
         "updatedAt"
@@ -47,9 +129,19 @@ service cloud.firestore {
     function updatesOnlyPublicProfileFields() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
         "id",
+        "displayName",
+        "name",
+        "firstName",
+        "lastName",
         "fullName",
         "role",
+        "phone",
+        "zone",
         "profilePhotoUrl",
+        "profilePhotoURL",
+        "photoURL",
+        "verifiedSelfieUrl",
+        "avatarSource",
         "bio",
         "city",
         "categories",
@@ -57,6 +149,14 @@ service cloud.firestore {
         "averageRating",
         "ratingsCount",
         "reviewsCount",
+        "workerTotalEarned",
+        "workerWorkedMinutes",
+        "workerCompletedJobsCount",
+        "workerAverageRating",
+        "workerReviewsCount",
+        "workerFulfillmentRate",
+        "workerLastJobTitle",
+        "workerLastJobDate",
         "accountStatus",
         "createdAt",
         "updatedAt"
@@ -67,6 +167,7 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
         "verificationStatus",
         "kycProvider",
+        "kycExternalUserId",
         "kycSessionId",
         "kycStatus",
         "kycScore",
@@ -79,6 +180,66 @@ service cloud.firestore {
         "approvedAt",
         "verifiedAt"
       ]);
+    }
+
+    function ownerDoesNotChangeLockedAvatar() {
+      return !(
+          resource.data.role == "worker"
+          && resource.data.verificationStatus == "approved"
+          && resource.data.isIdentityVerified == true
+        )
+        || !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          "profilePhotoUrl",
+          "profilePhotoURL",
+          "photoURL",
+          "verifiedSelfieUrl",
+          "avatarSource"
+        ]);
+    }
+
+    function ownerDoesNotChangeLockedPublicAvatar(userId) {
+      return !(
+          exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.role == "worker"
+          && get(/databases/$(database)/documents/users/$(userId)).data.verificationStatus == "approved"
+          && get(/databases/$(database)/documents/users/$(userId)).data.isIdentityVerified == true
+          && get(/databases/$(database)/documents/users/$(userId)).data.avatarSource == "kyc_selfie"
+        )
+        || ownerPublicAvatarMatchesVerifiedUser(userId);
+    }
+
+    function ownerDoesNotCreateLockedPublicAvatar(userId) {
+      return !(
+          exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.role == "worker"
+          && get(/databases/$(database)/documents/users/$(userId)).data.verificationStatus == "approved"
+          && get(/databases/$(database)/documents/users/$(userId)).data.isIdentityVerified == true
+          && get(/databases/$(database)/documents/users/$(userId)).data.avatarSource == "kyc_selfie"
+        )
+        || ownerPublicAvatarMatchesVerifiedUser(userId);
+    }
+
+    function ownerPublicAvatarMatchesVerifiedUser(userId) {
+      return (
+          !request.resource.data.keys().hasAny(["profilePhotoUrl"])
+          || request.resource.data.profilePhotoUrl == get(/databases/$(database)/documents/users/$(userId)).data.profilePhotoUrl
+        )
+        && (
+          !request.resource.data.keys().hasAny(["profilePhotoURL"])
+          || request.resource.data.profilePhotoURL == get(/databases/$(database)/documents/users/$(userId)).data.profilePhotoURL
+        )
+        && (
+          !request.resource.data.keys().hasAny(["photoURL"])
+          || request.resource.data.photoURL == get(/databases/$(database)/documents/users/$(userId)).data.photoURL
+        )
+        && (
+          !request.resource.data.keys().hasAny(["verifiedSelfieUrl"])
+          || request.resource.data.verifiedSelfieUrl == get(/databases/$(database)/documents/users/$(userId)).data.verifiedSelfieUrl
+        )
+        && (
+          !request.resource.data.keys().hasAny(["avatarSource"])
+          || request.resource.data.avatarSource == "kyc_selfie"
+        );
     }
 
     function ownerSubmitsManualVerification(userId) {
@@ -109,6 +270,45 @@ service cloud.firestore {
         && request.resource.data.canPostJobs == false
         && request.resource.data.kycStatus == "pending"
         && request.resource.data.kycProvider == "manual";
+    }
+
+    function ownerSubmitsSumsubVerification(userId) {
+      return isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "kycProvider",
+          "kycExternalUserId",
+          "kycSessionId",
+          "kycStatus",
+          "verificationStatus",
+          "isIdentityVerified",
+          "canWork",
+          "canPostJobs",
+          "sumsubSdkResult",
+          "submittedAt",
+          "verifiedAt",
+          "updatedAt"
+        ])
+        && request.resource.data.kycProvider == "sumsub"
+        && request.resource.data.kycExternalUserId == request.auth.uid
+        && request.resource.data.kycSessionId is string
+        && (
+          (
+            request.resource.data.kycStatus in ["pending", "in_review"]
+            && request.resource.data.verificationStatus == "pending"
+            && request.resource.data.isIdentityVerified == false
+            && request.resource.data.canWork == false
+            && request.resource.data.verifiedAt == null
+          )
+          || (
+            request.resource.data.kycStatus == "rejected"
+            && request.resource.data.verificationStatus == "rejected"
+            && request.resource.data.isIdentityVerified == false
+            && request.resource.data.canWork == false
+            && request.resource.data.verifiedAt == null
+          )
+        )
+        && request.resource.data.canPostJobs == false
+        && request.resource.data.sumsubSdkResult is map;
     }
 
     function ownerDeletesOwnAccount() {
@@ -189,30 +389,119 @@ service cloud.firestore {
         );
     }
 
+    function clientJobUpdateAllowed() {
+      return isJobOwner(resource.data)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "title",
+          "category",
+          "categoryLabel",
+          "description",
+          "latitude",
+          "longitude",
+          "location",
+          "locationText",
+          "fullAddress",
+          "formattedAddress",
+          "address",
+          "city",
+          "province",
+          "estimatedHours",
+          "hourlyRate",
+          "estimatedTotal",
+          "fixedPrice",
+          "paymentMethod",
+          "paymentStatus",
+          "paymentPreferenceId",
+          "paidAt",
+          "paymentConfirmedAt",
+          "scheduledDate",
+          "images",
+          "status",
+          "selectedWorkerId",
+          "assignedWorkerId",
+          "activeWorkerId",
+          "applicantsCount",
+          "archived",
+          "startedAt",
+          "completedAt",
+          "cancelledAt",
+          "finalTotal",
+          "workedMinutes",
+          "stoppedBy",
+          "stopReason",
+          "updatedAt"
+        ]);
+    }
+
+    function workerJobUpdateAllowed() {
+      return isJobWorker(resource.data)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "status",
+          "selectedWorkerId",
+          "assignedWorkerId",
+          "activeWorkerId",
+          "applicantsCount",
+          "completedAt",
+          "finalTotal",
+          "workedMinutes",
+          "paymentStatus",
+          "stoppedBy",
+          "stopReason",
+          "updatedAt"
+        ])
+        && (
+          (
+            resource.data.status == "assigned"
+            && request.resource.data.status == "open"
+            && request.resource.data.selectedWorkerId == null
+          )
+          || (
+            resource.data.status == "in_progress"
+            && request.resource.data.status == "completed"
+            && request.resource.data.paymentStatus == "pending"
+            && request.resource.data.stoppedBy == "worker"
+          )
+        );
+    }
+
+    function canDeleteJob() {
+      return isAdmin()
+        || (
+          isJobOwner(resource.data)
+          && resource.data.status == "open"
+          && resource.data.applicantsCount == 0
+          && resource.data.selectedWorkerId == null
+          && resource.data.startedAt == null
+        );
+    }
+
     match /users/{userId} {
-      allow read: if signedIn();
+      allow read: if isAdmin() || isOwner(userId);
       allow create: if isAdmin() || isOwner(userId);
       allow update: if isAdmin()
-        || (isOwner(userId) && ownerDoesNotChangeKycState())
-        || ownerSubmitsManualVerification(userId)
+        || (isOwner(userId) && ownerDoesNotChangeKycState() && ownerDoesNotChangeLockedAvatar())
+        || ownerSubmitsSumsubVerification(userId)
         || (isOwner(userId) && ownerDeletesOwnAccount())
-        || (signedIn() && updatesOnlyReputation());
+        || (isOwner(userId) && updatesOnlyReputation());
       allow delete: if isAdmin();
     }
 
     match /publicProfiles/{userId} {
       allow read: if signedIn();
       allow create: if signedIn()
-        && ((isOwner(userId) || isAdmin()) && publicProfileKeysOnly()
-          || publicProfileReputationKeysOnly());
+        && ((isOwner(userId) || isAdmin()) && publicProfileKeysOnly() && (isAdmin() || ownerDoesNotCreateLockedPublicAvatar(userId))
+          || (isOwner(userId) && publicProfileReputationKeysOnly()));
       allow update: if signedIn()
-        && ((isOwner(userId) || isAdmin()) && updatesOnlyPublicProfileFields()
-          || updatesOnlyReputation());
+        && ((isAdmin() && updatesOnlyPublicProfileFields())
+          || (isOwner(userId) && updatesOnlyPublicProfileFields() && ownerDoesNotChangeLockedPublicAvatar(userId))
+          || (isOwner(userId) && updatesOnlyReputation()));
       allow delete: if isAdmin();
     }
 
     match /dniIndex/{dni} {
-      allow read: if true;
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
       allow create: if signedIn()
         && !exists(/databases/$(database)/documents/dniIndex/$(dni))
         && request.resource.data.userId == request.auth.uid;
@@ -224,27 +513,61 @@ service cloud.firestore {
     }
 
     match /jobs/{jobId} {
-      allow read: if signedIn();
+      allow read: if isAdmin()
+        || (signedIn() && (isOpenJob(resource.data) || isJobParticipant(resource.data) || isJobApplicantById(jobId)));
       allow create: if signedIn()
         && request.resource.data.clientId == request.auth.uid
         && canCreateClientJob(request.auth.uid);
-      allow update, delete: if signedIn();
+      allow update: if isAdmin() || clientJobUpdateAllowed() || workerJobUpdateAllowed();
+      allow delete: if canDeleteJob();
     }
 
     match /applications/{applicationId} {
-      allow read: if signedIn();
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.workerId == request.auth.uid)
+        || (resource.data.jobId is string && isJobOwnerById(resource.data.jobId));
       allow create: if signedIn()
         && request.resource.data.workerId == request.auth.uid
+        && request.resource.data.jobId is string
+        && jobExists(request.resource.data.jobId)
+        && jobData(request.resource.data.jobId).status == "open"
         && isApprovedForWork(request.auth.uid);
-      allow update, delete: if signedIn();
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && resource.data.workerId == request.auth.uid
+          && request.resource.data.workerId == resource.data.workerId
+          && request.resource.data.jobId == resource.data.jobId
+          && resource.data.status == "pending"
+          && request.resource.data.status == "withdrawn"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "withdrawnAt", "updatedAt"])
+        )
+        || (
+          resource.data.jobId is string
+          && isJobOwnerById(resource.data.jobId)
+          && request.resource.data.workerId == resource.data.workerId
+          && request.resource.data.jobId == resource.data.jobId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "updatedAt"])
+          && request.resource.data.status in ["pending", "accepted", "rejected", "skipped"]
+        );
+      allow delete: if isAdmin();
     }
 
     match /notifications/{notificationId} {
-      allow read, write: if signedIn();
+      allow read, delete: if isAdmin() || isNotificationRecipient();
+      allow update: if isAdmin()
+        || (
+          isNotificationRecipient()
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read", "updatedAt"])
+        );
+      allow create: if isAdmin() || isNotificationCreateAllowed();
     }
 
     match /reports/{reportId} {
-      allow read, write: if signedIn();
+      allow read: if isAdmin() || (signedIn() && resource.data.reporterId == request.auth.uid);
+      allow create: if signedIn() && request.resource.data.reporterId == request.auth.uid;
+      allow update, delete: if isAdmin();
     }
 
     match /ratings/{ratingId} {
@@ -259,19 +582,24 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.userId == request.auth.uid
-        && request.resource.data.status == "pending"
-        && request.resource.data.verificationStatus == "pending"
-        && request.resource.data.reviewConsentAccepted == true
-        && request.resource.data.dni is string
-        && request.resource.data.dniFrontUrl is string
-        && request.resource.data.dniFrontUrl.matches("https://res.cloudinary.com/.*")
-        && request.resource.data.dniBackUrl is string
-        && request.resource.data.dniBackUrl.matches("https://res.cloudinary.com/.*")
-        && request.resource.data.selfieUrl is string
-        && request.resource.data.selfieUrl.matches("https://res.cloudinary.com/.*")
-        && request.resource.data.reviewedAt == null
-        && request.resource.data.reviewedBy == null
-        && request.resource.data.approvedAt == null;
+        && (
+          request.resource.data.provider == "sumsub"
+          && request.resource.data.kycProvider == "sumsub"
+          && request.resource.data.kycExternalUserId == request.auth.uid
+          && request.resource.data.kycSessionId is string
+          && request.resource.data.status in ["pending", "rejected"]
+          && request.resource.data.verificationStatus == request.resource.data.status
+          && (
+            (
+              request.resource.data.status == "pending"
+              && request.resource.data.kycStatus in ["pending", "in_review"]
+            )
+            || (
+              request.resource.data.status == "rejected"
+              && request.resource.data.kycStatus == "rejected"
+            )
+          )
+        );
       allow update: if isAdmin()
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -298,10 +626,44 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow read, write: if signedIn();
+      allow read, delete: if isAdmin()
+        || (signedIn() && request.auth.uid in resource.data.participantIds);
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && request.auth.uid in resource.data.participantIds
+          && request.resource.data.participantIds == resource.data.participantIds
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "lastMessage",
+            "lastMessageAt",
+            "updatedAt"
+          ])
+        );
+      allow create: if isAdmin()
+        || (
+          signedIn()
+          && request.resource.data.participantIds is list
+          && request.auth.uid in request.resource.data.participantIds
+          && request.resource.data.jobId is string
+          && request.resource.data.jobId == chatId
+          && isJobParticipantById(chatId)
+        );
 
       match /messages/{messageId} {
-        allow read, write: if signedIn();
+        allow read: if isAdmin()
+          || (
+            signedIn()
+            && exists(/databases/$(database)/documents/chats/$(chatId))
+            && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds
+          );
+        allow create: if isAdmin()
+          || (
+            signedIn()
+            && exists(/databases/$(database)/documents/chats/$(chatId))
+            && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds
+            && request.resource.data.senderId == request.auth.uid
+          );
+        allow update, delete: if false;
       }
     }
   }

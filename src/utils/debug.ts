@@ -1,4 +1,6 @@
-const DEBUG = __DEV__;
+import { appConfig } from "@/config/env";
+
+const DEBUG = appConfig.enableDebugLogs;
 
 export const debugLog = (scope: string, message: string, data?: any) => {
   if (!DEBUG) return;

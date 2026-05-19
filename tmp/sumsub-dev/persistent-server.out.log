@@ -1,0 +1,17 @@
+
+> dev
+> tsx src/index.ts
+
+[sumsub-dev] Firebase Admin auth skipped for local development
+[sumsub-dev] config-check {
+  hasAppToken: true,
+  hasSecretKey: true,
+  levelName: 'QCHANGA-DNI-SELFIE',
+  baseUrl: 'https://api.sumsub.com'
+}
+[sumsub-dev] Registered route: GET /health
+[sumsub-dev] Registered route: GET /sumsub/config-check
+[sumsub-dev] Registered route: POST /sumsub/access-token
+[sumsub-dev] Registered route: POST /sumsub/status
+[sumsub-dev] Registered route: POST /sumsub/sync-selfie
+[sumsub-dev] listening on http://0.0.0.0:5055

@@ -1,6 +1,7 @@
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 
 import { LoginScreen } from "@/screens/auth/LoginScreen";
+import { PrivacyScreen } from "@/screens/auth/PrivacyScreen";
 import { RegisterScreen } from "@/screens/auth/RegisterScreen";
 import SplashScreen from "@/screens/auth/SplashScreen";
 import { TermsScreen } from "@/screens/auth/TermsScreen";
@@ -37,6 +38,7 @@ export const AuthNavigator = ({ initialRouteName = "Splash" }: Props) => {
       />
       <Stack.Screen name="Register" component={RegisterScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Terms" component={TermsScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="Privacy" component={PrivacyScreen} options={{ headerShown: false }} />
     </Stack.Navigator>
   );
 };

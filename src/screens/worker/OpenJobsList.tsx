@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PremiumDialog } from "@/components/ui/PremiumDialog";
-import { DEV_BYPASS_VERIFICATION } from "@/config/dev";
+import { appConfig } from "@/config/env";
 import { getCategoryLabel } from "@/constants/categories";
 import { useAuth } from "@/hooks/useAuth";
+import { useCurrentLocation } from "@/hooks/useCurrentLocation";
 import { applicationService } from "@/services/applicationService";
 import { jobService } from "@/services/jobService";
 import { userService } from "@/services/userService";
@@ -75,9 +76,57 @@ const getReputationLabel = (profile?: UserProfile | null) => {
 const APPLY_INFO_MESSAGE =
   "Si el solicitante acepta tu postulacion, se habilitara un chat privado para coordinar la changa.\n\nEl solicitante podra iniciar y finalizar la changa desde la app para registrar el tiempo y calcular un valor estimado recomendado por Q´CHANGA.\n\nTambien podras finalizar la changa desde tu aplicacion cuando finalice o si decidis retirarte.";
 
+type Coordinate = {
+  latitude: number;
+  longitude: number;
+};
+
+const isValidCoordinate = (latitude: unknown, longitude: unknown) =>
+  typeof latitude === "number" &&
+  typeof longitude === "number" &&
+  latitude >= -90 &&
+  latitude <= 90 &&
+  longitude >= -180 &&
+  longitude <= 180;
+
+const getJobCoordinate = (job: Job): Coordinate | null => {
+  if (isValidCoordinate(job.latitude, job.longitude)) {
+    return {
+      latitude: job.latitude as number,
+      longitude: job.longitude as number,
+    };
+  }
+
+  if (isValidCoordinate(job.location?.lat, job.location?.lng)) {
+    return {
+      latitude: job.location?.lat as number,
+      longitude: job.location?.lng as number,
+    };
+  }
+
+  return null;
+};
+
+const degreesToRadians = (degrees: number) => degrees * (Math.PI / 180);
+
+const calculateDistanceKm = (from: Coordinate, to: Coordinate) => {
+  const earthRadiusKm = 6371;
+  const deltaLatitude = degreesToRadians(to.latitude - from.latitude);
+  const deltaLongitude = degreesToRadians(to.longitude - from.longitude);
+  const startLatitude = degreesToRadians(from.latitude);
+  const endLatitude = degreesToRadians(to.latitude);
+
+  const haversine =
+    Math.sin(deltaLatitude / 2) ** 2 +
+    Math.cos(startLatitude) * Math.cos(endLatitude) * Math.sin(deltaLongitude / 2) ** 2;
+
+  return earthRadiusKm * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+};
+
 export const OpenJobsList = () => {
   const navigation = useNavigation<WorkerStackScreenProps<"WorkerHome">["navigation"]>();
-  const { profile } = useAuth();
+  const { profile, refreshProfile } = useAuth();
+  const { location, loading: locationLoading, error: locationError, usingFallback } = useCurrentLocation();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [clientProfiles, setClientProfiles] = useState<Record<string, UserProfile | null>>({});
   const [applicationsByJobId, setApplicationsByJobId] = useState<Record<string, JobApplication>>({});
@@ -90,7 +139,7 @@ export const OpenJobsList = () => {
   const [applyInfoTarget, setApplyInfoTarget] = useState<Job | null>(null);
   const [verificationDialogOpen, setVerificationDialogOpen] = useState(false);
   const canApplyToJobs =
-    DEV_BYPASS_VERIFICATION ||
+    appConfig.devBypassVerification ||
     (profile?.verificationStatus === "approved" && profile.canWork && profile.isIdentityVerified);
   const verificationDialogMessage =
     "Para postularte a una changa necesitás completar tu perfil y enviar tu verificación. Te vamos a pedir DNI, fecha de nacimiento, fotos del DNI, una selfie y tu consentimiento de revisión.";
@@ -140,9 +189,28 @@ export const OpenJobsList = () => {
 
   useFocusEffect(
     useCallback(() => {
-      void loadJobs();
+      void (async () => {
+        const reloadedProfile = profile?.id ? await refreshProfile(profile.id).catch(() => null) : null;
+
+        console.log("[QCHANGA:workerHome] profile refreshed on focus", {
+          uid: profile?.id ?? null,
+          verificationStatus: reloadedProfile?.verificationStatus ?? profile?.verificationStatus ?? null,
+          kycStatus: reloadedProfile?.kycStatus ?? profile?.kycStatus ?? null,
+          isIdentityVerified: reloadedProfile?.isIdentityVerified ?? profile?.isIdentityVerified ?? null,
+          canWork: reloadedProfile?.canWork ?? profile?.canWork ?? null,
+          canApplyToJobs:
+            appConfig.devBypassVerification ||
+            Boolean(
+              (reloadedProfile ?? profile)?.verificationStatus === "approved" &&
+                (reloadedProfile ?? profile)?.canWork &&
+                (reloadedProfile ?? profile)?.isIdentityVerified,
+            ),
+        });
+
+        await loadJobs();
+      })();
       return undefined;
-    }, [loadJobs]),
+    }, [loadJobs, profile?.id]),
   );
 
   const requestApplyConfirmation = (job: Job) => {
@@ -152,6 +220,18 @@ export const OpenJobsList = () => {
     }
 
     if (!canApplyToJobs) {
+      console.log("[QCHANGA:workerHome] apply blocked: profile not approved", {
+        uid: profile.id,
+        verificationStatus: profile.verificationStatus ?? null,
+        kycStatus: profile.kycStatus ?? null,
+        isIdentityVerified: profile.isIdentityVerified,
+        canWork: profile.canWork,
+        required: {
+          verificationStatus: "approved",
+          isIdentityVerified: true,
+          canWork: true,
+        },
+      });
       setVerificationDialogOpen(true);
       return;
     }
@@ -172,6 +252,13 @@ export const OpenJobsList = () => {
     }
 
     if (!canApplyToJobs) {
+      console.log("[QCHANGA:workerHome] execute apply blocked: profile not approved", {
+        uid: profile.id,
+        verificationStatus: profile.verificationStatus ?? null,
+        kycStatus: profile.kycStatus ?? null,
+        isIdentityVerified: profile.isIdentityVerified,
+        canWork: profile.canWork,
+      });
       setVerificationDialogOpen(true);
       return;
     }
@@ -293,10 +380,31 @@ export const OpenJobsList = () => {
     setWithdrawTarget(job);
   };
 
-  const filteredJobs = jobs.filter((job) => {
-    const matchesCategory = categoryFilter === "Todas" || job.category === categoryFilter;
-    return matchesCategory;
-  });
+  const filteredJobs = jobs
+    .map((job) => {
+      const coordinate = getJobCoordinate(job);
+      const distanceKm = coordinate ? calculateDistanceKm(location, coordinate) : null;
+
+      return {
+        job,
+        distanceKm,
+      };
+    })
+    .filter(({ job }) => {
+      const matchesCategory = categoryFilter === "Todas" || job.category === categoryFilter;
+      return matchesCategory;
+    })
+    .sort((left, right) => {
+      if (left.distanceKm === null) {
+        return 1;
+      }
+
+      if (right.distanceKm === null) {
+        return -1;
+      }
+
+      return left.distanceKm - right.distanceKm;
+    });
 
   if (loading) {
     return <Text>Cargando changas...</Text>;
@@ -307,6 +415,20 @@ export const OpenJobsList = () => {
       <Card style={styles.filterCard}>
         <View style={styles.filterBlock}>
           <Text style={styles.filterTitle}>Categoría</Text>
+          <Text style={styles.filterLabel}>
+            {locationLoading
+              ? "Obteniendo tu ubicación..."
+              : usingFallback
+                ? "Orden usando ubicación de referencia."
+                : "Ordenadas por cercanía a tu ubicación actual."}
+          </Text>
+          {locationError ? <Text style={styles.locationError}>{locationError}</Text> : null}
+          <Button
+            title="Ver en mapa"
+            variant="secondary"
+            compact
+            onPress={() => navigation.navigate("JobRadar")}
+          />
           <View style={styles.chips}>
             {FILTER_CATEGORIES.map((category) => (
               <Pressable
@@ -336,7 +458,7 @@ export const OpenJobsList = () => {
           description="No hay changas que coincidan con la busqueda o los filtros."
         />
       ) : null}
-      {filteredJobs.map((job) => {
+      {filteredJobs.map(({ job, distanceKm }) => {
         const application = applicationsByJobId[job.id];
         const isPendingApplication = application?.status === "pending";
         const isAcceptedApplication = application?.status === "accepted";
@@ -364,7 +486,10 @@ export const OpenJobsList = () => {
             </View>
             <Text style={styles.description}>{getShortDescription(job.description)}</Text>
             <Text style={styles.meta}>{job.categoryLabel ?? getCategoryLabel(job.category)}</Text>
-            <Text style={styles.meta}>Ubicacion: {job.city || job.address}</Text>
+            <Text style={styles.meta}>
+              Ubicacion: {job.city || job.address}
+              {distanceKm !== null ? ` - A ${distanceKm.toFixed(1)} km` : ""}
+            </Text>
             {job.hourlyRate !== null && job.estimatedHours !== null ? (
               <Text style={styles.meta}>
                 ${job.hourlyRate}/h x {job.estimatedHours} h
@@ -538,6 +663,12 @@ const styles = StyleSheet.create({
   error: {
     color: colors.danger,
     marginBottom: spacing.sm,
+  },
+  locationError: {
+    ...secondaryItalic,
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: "700",
   },
   jobCard: {
     paddingHorizontal: 14,

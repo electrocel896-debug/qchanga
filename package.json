@@ -13,6 +13,8 @@
     "deploy:hosting": "npx firebase-tools deploy --only hosting",
     "dev:sumsub": "npm.cmd --prefix dev-server run dev",
     "clean:test-data": "tsx scripts/cleanTestData.ts",
+    "clean:test-accounts": "tsx scripts/cleanTestAccounts.ts",
+    "clean:kyc-contaminated": "tsx scripts/cleanContaminatedKyc.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -24,11 +26,13 @@
     "@react-navigation/native-stack": "^6.11.0",
     "@sumsub/react-native-mobilesdk-module": "^1.44.0",
     "expo": "~54.0.34",
+    "expo-dev-client": "~6.0.21",
     "expo-font": "~14.0.11",
     "expo-image-picker": "~17.0.11",
     "expo-location": "~19.0.8",
     "expo-notifications": "~0.32.17",
     "expo-status-bar": "~3.0.9",
+    "expo-updates": "~29.0.17",
     "firebase": "^11.6.1",
     "leaflet": "^1.9.4",
     "react": "19.1.0",

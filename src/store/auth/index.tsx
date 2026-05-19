@@ -19,6 +19,9 @@ type RegisterPayload = {
   password: string;
   termsAccepted?: boolean;
   termsVersion?: string;
+  privacyAccepted?: boolean;
+  privacyVersion?: string;
+  legalAcceptedAt?: string | null;
 };
 
 type AuthContextValue = {
@@ -136,7 +139,11 @@ export const AuthProvider = ({ children }: Props) => {
       }
 
       setProfile(nextProfile);
-      await userService.publishPublicProfile(nextProfile);
+      void userService.publishPublicProfile(nextProfile).catch((publishError) => {
+        debugError("auth", "refreshProfile:publishPublicProfile non-blocking failed", publishError, {
+          targetUserId,
+        });
+      });
       return nextProfile;
     } catch (error) {
       debugError("auth", "refreshProfile:getProfile failed", error, {

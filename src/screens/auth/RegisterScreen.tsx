@@ -22,9 +22,11 @@ export const RegisterScreen = () => {
   const { register, isSubmitting, error, clearError, finishRegistrationVerification } = useAuth();
   const [selectedPhoneCountry, setSelectedPhoneCountry] = useState<CountryPhoneCode>(DEFAULT_PHONE_COUNTRY);
   const [isCountryPickerOpen, setIsCountryPickerOpen] = useState(false);
-  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [legalAccepted, setLegalAccepted] = useState(false);
+  const [legalAcceptedAt, setLegalAcceptedAt] = useState<string | null>(null);
   const [errorTerms, setErrorTerms] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const {
     control,
     handleSubmit,
@@ -44,16 +46,19 @@ export const RegisterScreen = () => {
   });
 
   useEffect(() => {
-    if (route.params?.termsAccepted) {
-      setTermsAccepted(true);
+    if (route.params?.legalAccepted) {
+      setLegalAccepted(true);
+      setLegalAcceptedAt(route.params.legalAcceptedAt ?? new Date().toISOString());
       setErrorTerms("");
     }
-  }, [route.params?.termsAccepted]);
+  }, [route.params?.legalAccepted, route.params?.legalAcceptedAt]);
 
   const onSubmit = async (values: RegisterFormValues) => {
     clearError();
     setSuccessMessage("");
     try {
+      const acceptedAt = legalAcceptedAt ?? new Date().toISOString();
+
       await register({
         firstName: values.firstName.trim(),
         lastName: values.lastName.trim(),
@@ -65,7 +70,10 @@ export const RegisterScreen = () => {
         dni: values.dni.trim(),
         password: values.password,
         termsAccepted: true,
-        termsVersion: "v1.0",
+        privacyAccepted: true,
+        legalAcceptedAt: acceptedAt,
+        termsVersion: "1.1",
+        privacyVersion: "1.0",
       });
       setSuccessMessage("Te enviamos un correo de verificación. Revisá tu email para activar tu cuenta.");
     } catch {
@@ -74,8 +82,8 @@ export const RegisterScreen = () => {
   };
 
   const handleRegister = () => {
-    if (!termsAccepted) {
-      setErrorTerms("Debes leer y aceptar los términos y condiciones para continuar");
+    if (!legalAccepted) {
+      setErrorTerms("Debes leer y aceptar las condiciones legales de Q´CHANGA para continuar");
       return;
     }
 
@@ -111,18 +119,32 @@ export const RegisterScreen = () => {
       <FormTextField control={control} name="address" label="Dirección" />
       <FormTextField control={control} name="dni" label="DNI" keyboardType="numeric" />
       <FormTextField control={control} name="email" label="Email" />
-      <FormTextField control={control} name="password" label="Contraseña" secureTextEntry />
-      <FormTextField control={control} name="confirmPassword" label="Confirmar contraseña" secureTextEntry />
+      <FormTextField
+        control={control}
+        name="password"
+        label="Contraseña"
+        secureTextEntry
+        passwordVisible={passwordVisible}
+        onTogglePasswordVisible={() => setPasswordVisible((current) => !current)}
+      />
+      <FormTextField
+        control={control}
+        name="confirmPassword"
+        label="Confirmar contraseña"
+        secureTextEntry
+        passwordVisible={passwordVisible}
+        onTogglePasswordVisible={() => setPasswordVisible((current) => !current)}
+      />
       <Pressable onPress={() => navigation.navigate("Terms", { fromRegister: true })}>
-        <Text style={styles.link}>Leer términos y condiciones</Text>
+        <Text style={styles.link}>Leer y aceptar condiciones legales de Q´CHANGA</Text>
       </Pressable>
-      {termsAccepted ? <Text style={styles.termsAcceptedText}>Términos y condiciones aceptados</Text> : null}
+      {legalAccepted ? <Text style={styles.termsAcceptedText}>Condiciones legales aceptadas</Text> : null}
       {error ? <Text style={{ color: colors.danger }}>{error}</Text> : null}
       {successMessage ? <Text style={styles.successText}>{successMessage}</Text> : null}
       <Button
         title={isSubmitting ? "Creando cuenta..." : "Registrarme"}
         onPress={handleRegister}
-        disabled={isSubmitting || Boolean(successMessage)}
+        disabled={isSubmitting || Boolean(successMessage) || !legalAccepted}
       />
       {successMessage ? (
         <Button

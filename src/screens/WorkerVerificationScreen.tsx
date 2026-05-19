@@ -1,11 +1,13 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useNavigation } from "@react-navigation/native";
 import { Alert, Image, Platform, StyleSheet, Text, View } from "react-native";
 import { Pressable, TextInput } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { collection, doc, serverTimestamp, writeBatch } from "firebase/firestore";
 
 import { db } from "@/config/firebase";
+import { appConfig } from "@/config/env";
 import { Button } from "@/components/ui/Button";
 import { Screen } from "@/components/ui/Screen";
 import { useAuth } from "@/hooks/useAuth";
@@ -16,8 +18,36 @@ import { workerVerificationService } from "@/services/workerVerificationService"
 import { colors } from "@/theme/colors";
 import { spacing } from "@/theme/spacing";
 import { secondaryItalic } from "@/theme/typography";
+import { WorkerStackScreenProps } from "@/types/navigation";
 
 type VerificationImageKind = "dni-front" | "dni-back" | "selfie";
+type SumsubVerificationStatus = "pending" | "approved" | "rejected";
+type SumsubKycStatus = "pending" | "in_review" | "approved" | "rejected";
+type SumsubLaunchResult = {
+  status?: string;
+  success?: boolean;
+  userId?: string;
+  externalUserId?: string;
+  applicantId?: string | null;
+  reviewStatus?: string;
+  reviewAnswer?: string;
+  kycStatus?: SumsubKycStatus;
+  verificationStatus?: SumsubVerificationStatus;
+  isIdentityVerified?: boolean;
+  canWork?: boolean;
+  approvedByBackend?: boolean;
+  reviewResult?: {
+    reviewAnswer?: string;
+  };
+  [key: string]: unknown;
+};
+
+const SHOW_KYC_DEBUG = appConfig.showKycDebug;
+const logKycDebug = (...args: unknown[]) => {
+  if (SHOW_KYC_DEBUG) {
+    console.log(...args);
+  }
+};
 
 const formatBirthDateInput = (value: string) => {
   const digits = value.replace(/\D/g, "").slice(0, 8);
@@ -72,11 +102,15 @@ const uploadVerificationImage = async (
   imageUri: string,
   onProgress: (progress: number) => void,
 ) => {
-  const cloudName = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
-  const uploadPreset = process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
+  if (!SHOW_KYC_DEBUG) {
+    throw new Error("La verificaciÃƒÂ³n manual solo estÃƒÂ¡ habilitada en DEV/debug.");
+  }
+
+  const cloudName = appConfig.cloudinary.cloudName;
+  const uploadPreset = appConfig.cloudinary.uploadPreset;
 
   if (!cloudName || !uploadPreset) {
-    throw new Error("Faltan las variables publicas de Cloudinary.");
+    throw new Error("Faltan las variables pÃºblicas de Cloudinary.");
   }
 
   const extension = imageUri.split(".").pop()?.split("?")[0]?.toLowerCase() || "jpg";
@@ -109,7 +143,7 @@ const uploadVerificationImage = async (
   }
 
   if (typeof result?.secure_url !== "string") {
-    throw new Error("Cloudinary no devolvio una URL valida.");
+    throw new Error("Cloudinary no devolviÃ³ una URL vÃ¡lida.");
   }
 
   onProgress(100);
@@ -117,9 +151,120 @@ const uploadVerificationImage = async (
   return result.secure_url;
 };
 
+const getResultText = (value: unknown, key: string) => {
+  if (!value || typeof value !== "object" || !(key in value)) {
+    return null;
+  }
+
+  const field = (value as Record<string, unknown>)[key];
+  return typeof field === "string" ? field : null;
+};
+
+const sanitizeSumsubResult = (result: unknown) => {
+  try {
+    return JSON.parse(JSON.stringify(result ?? null)) as Record<string, unknown> | null;
+  } catch {
+    return {
+      rawResult: String(result),
+    };
+  }
+};
+
+const isSumsubCancellation = (result: unknown) => {
+  const payload = (result && typeof result === "object" ? result : {}) as SumsubLaunchResult;
+  const status = (payload.status ?? getResultText(result, "newStatus") ?? "").toLowerCase();
+
+  return status.includes("cancel");
+};
+
+const interpretSumsubResult = (
+  result: unknown,
+): {
+  kycStatus: SumsubKycStatus;
+  verificationStatus: SumsubVerificationStatus;
+  isIdentityVerified: boolean;
+  canWork: boolean;
+  message: string;
+} => {
+  const payload = (result && typeof result === "object" ? result : {}) as SumsubLaunchResult;
+  const status = (payload.status ?? getResultText(result, "newStatus") ?? "").toLowerCase();
+  const reviewStatus = (payload.reviewStatus ?? "").toLowerCase();
+  const reviewAnswer = (
+    payload.reviewAnswer ??
+    payload.reviewResult?.reviewAnswer ??
+    getResultText(result, "reviewAnswer") ??
+    ""
+  ).toUpperCase();
+
+  const approved =
+    payload.approvedByBackend === true &&
+    (reviewAnswer === "GREEN" ||
+      status === "approved" ||
+      status.includes("approved") ||
+      payload.verificationStatus === "approved");
+  const rejected =
+    reviewAnswer === "RED" ||
+    status === "rejected" ||
+    status === "failed" ||
+    status.includes("rejected") ||
+    status.includes("failed");
+
+  if (
+    payload.verificationStatus === "approved" &&
+    payload.kycStatus === "approved" &&
+    payload.isIdentityVerified === true &&
+    payload.canWork === true &&
+    payload.approvedByBackend === true
+  ) {
+    return {
+      kycStatus: "approved",
+      verificationStatus: "approved",
+      isIdentityVerified: true,
+      canWork: true,
+      message: "VerificaciÃ³n aprobada. Ya podÃ©s postularte.",
+    };
+  }
+
+  if (approved) {
+    return {
+      kycStatus: "approved",
+      verificationStatus: "approved",
+      isIdentityVerified: true,
+      canWork: true,
+      message: "VerificaciÃ³n aprobada. Ya podÃ©s postularte.",
+    };
+  }
+
+  if (rejected) {
+    return {
+      kycStatus: "rejected",
+      verificationStatus: "rejected",
+      isIdentityVerified: false,
+      canWork: false,
+      message: "No pudimos completar la verificaciÃ³n. IntentÃ¡ nuevamente.",
+    };
+  }
+
+  return {
+    kycStatus: reviewStatus === "init" ? "pending" : "in_review",
+    verificationStatus: "pending",
+    isIdentityVerified: false,
+    canWork: false,
+    message: "Proceso completado. Tu verificaciÃ³n estÃ¡ en revisiÃ³n.",
+  };
+};
+
+const getClientWritableSumsubState = (interpreted: ReturnType<typeof interpretSumsubResult>) => ({
+  kycStatus: interpreted.kycStatus,
+  verificationStatus: interpreted.verificationStatus,
+  isIdentityVerified: interpreted.isIdentityVerified,
+  canWork: interpreted.canWork,
+});
+
 export const WorkerVerificationScreen = () => {
+  const navigation = useNavigation<WorkerStackScreenProps<"WorkerVerification">["navigation"]>();
   const { profile, firebaseUser, refreshProfile } = useAuth();
-  const { verification, loading: verificationLoading } = useWorkerVerification();
+  const { verification, loading: verificationLoading, refresh: refreshVerification } = useWorkerVerification();
   const [dni, setDni] = useState(profile?.dni ?? "");
   const [birthDate, setBirthDate] = useState(profile?.birthDate ?? "");
   const [reviewConsentAccepted, setReviewConsentAccepted] = useState(false);
@@ -139,11 +284,143 @@ export const WorkerVerificationScreen = () => {
   const isApproved = verification?.status === "approved";
   const canSubmitVerification = !verificationLoading && !isSaving && !isPending && !isApproved;
 
+  const persistSumsubResult = async (result: unknown) => {
+    const userId = profile?.id ?? firebaseUser?.uid;
+
+    if (!userId) {
+      throw new Error("No hay un usuario autenticado.");
+    }
+
+    const interpreted = interpretSumsubResult(result);
+    const clientWritableState = getClientWritableSumsubState(interpreted);
+    const sanitizedResult = sanitizeSumsubResult(result);
+    const resultUserId = getResultText(result, "userId");
+    const resultExternalUserId = getResultText(result, "externalUserId");
+    const kycExternalUserId = resultExternalUserId ?? resultUserId ?? userId;
+    const applicantId = getResultText(result, "applicantId");
+    const kycSessionId = applicantId ?? userId;
+
+    if (kycExternalUserId !== userId) {
+      logKycDebug("[QCHANGA:sumsub] blocked KYC persistence for mismatched externalUserId", {
+        uid: userId,
+        hasResultUserId: Boolean(resultUserId),
+        hasResultExternalUserId: Boolean(resultExternalUserId),
+        hasApplicantId: Boolean(applicantId),
+      });
+      throw new Error("Sumsub devolviÃ³ datos de otro usuario. VerificaciÃ³n bloqueada.");
+    }
+
+    const batch = writeBatch(db);
+    const verificationRef = doc(collection(db, "worker_verifications"));
+    const userRef = doc(db, "users", userId);
+
+    logKycDebug("[QCHANGA:sumsub] persisting KYC state", {
+      uid: userId,
+      verificationPath: verificationRef.path,
+      userPath: userRef.path,
+      interpreted,
+      clientWritableState,
+      hasSdkResult: Boolean(sanitizedResult),
+    });
+
+    if (clientWritableState.verificationStatus === "approved") {
+      logKycDebug("[QCHANGA:sumsub] backend-approved KYC state detected; skipping client approval write", {
+        uid: userId,
+        hasApplicantId: Boolean(applicantId),
+      });
+      workerVerificationService.invalidate(userId);
+      const [reloadedProfile] = await Promise.all([refreshProfile(userId), refreshVerification()]);
+
+      logKycDebug("[QCHANGA:sumsub] profile reloaded after backend approval", {
+        uid: userId,
+        verificationStatus: reloadedProfile?.verificationStatus ?? null,
+        kycStatus: reloadedProfile?.kycStatus ?? null,
+        isIdentityVerified: reloadedProfile?.isIdentityVerified ?? null,
+        canWork: reloadedProfile?.canWork ?? null,
+        verifiedAt: reloadedProfile?.verifiedAt ?? null,
+      });
+
+      return interpreted;
+    }
+
+    batch.set(verificationRef, {
+      uid: userId,
+      userId,
+      fullName: profile?.fullName ?? "",
+      email: profile?.email?.toLowerCase?.() ?? "",
+      role: profile?.role ?? "worker",
+      provider: "sumsub",
+      kycProvider: "sumsub",
+      kycExternalUserId,
+      kycSessionId,
+      applicantId,
+      status: clientWritableState.verificationStatus,
+      verificationStatus: clientWritableState.verificationStatus,
+      kycStatus: clientWritableState.kycStatus,
+      rejectionReason: interpreted.verificationStatus === "rejected" ? interpreted.message : null,
+      sumsubSdkResult: sanitizedResult,
+      submittedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(
+      userRef,
+      {
+        kycProvider: "sumsub",
+        kycExternalUserId,
+        kycSessionId,
+        kycStatus: clientWritableState.kycStatus,
+        verificationStatus: clientWritableState.verificationStatus,
+        isIdentityVerified: clientWritableState.isIdentityVerified,
+        canWork: clientWritableState.canWork,
+        canPostJobs: false,
+        sumsubSdkResult: sanitizedResult,
+        submittedAt: serverTimestamp(),
+        verifiedAt: null,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    try {
+      await batch.commit();
+      logKycDebug("[QCHANGA:sumsub] KYC state persisted", {
+        uid: userId,
+        verificationStatus: clientWritableState.verificationStatus,
+        kycStatus: clientWritableState.kycStatus,
+      });
+    } catch (error) {
+      logKycDebug("[QCHANGA:sumsub] Firestore KYC persist failed", {
+        uid: userId,
+        code: typeof error === "object" && error && "code" in error ? String(error.code) : null,
+        message: error instanceof Error ? error.message : String(error),
+        verificationPath: verificationRef.path,
+        userPath: userRef.path,
+        attemptedState: clientWritableState,
+      });
+      throw error;
+    }
+    workerVerificationService.invalidate(userId);
+    const [reloadedProfile] = await Promise.all([refreshProfile(userId), refreshVerification()]);
+
+    logKycDebug("[QCHANGA:sumsub] profile reloaded after KYC persistence", {
+      uid: userId,
+      verificationStatus: reloadedProfile?.verificationStatus ?? null,
+      kycStatus: reloadedProfile?.kycStatus ?? null,
+      isIdentityVerified: reloadedProfile?.isIdentityVerified ?? null,
+      canWork: reloadedProfile?.canWork ?? null,
+      verifiedAt: reloadedProfile?.verifiedAt ?? null,
+    });
+
+    return interpreted;
+  };
+
   const takeDocumentImage = async (onSelect: (uri: string) => void) => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
 
     if (!permission.granted) {
-      throw new Error("Necesitamos permiso de camara para tomar la foto del DNI.");
+      throw new Error("Necesitamos permiso de cÃ¡mara para tomar la foto del DNI.");
     }
 
     const result = await ImagePicker.launchCameraAsync({
@@ -175,7 +452,7 @@ export const WorkerVerificationScreen = () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
 
     if (!permission.granted) {
-      throw new Error("Necesitamos permiso de camara para tomar la selfie.");
+      throw new Error("Necesitamos permiso de cÃ¡mara para tomar la selfie.");
     }
 
     const result = await ImagePicker.launchCameraAsync({
@@ -245,14 +522,48 @@ export const WorkerVerificationScreen = () => {
     setIsStartingSumsub(true);
 
     try {
-      await sumsubKycClient.launchSumsubFlow();
-      setSuccessMessage("Se inicio Sumsub Sandbox. El resultado final llegara por webhook.");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo iniciar Sumsub.";
+      const sdkResult = await sumsubKycClient.launchSumsubFlow();
 
-      console.log("[QCHANGA:sumsub] start failed", message);
-      setSubmitError(message);
-      Alert.alert("Error Sumsub", message);
+      logKycDebug("[QCHANGA:sumsub] SDK launch result", {
+        hasResult: Boolean(sdkResult),
+      });
+
+      if (isSumsubCancellation(sdkResult)) {
+        throw new Error("La verificaciÃ³n fue cancelada. IntentÃ¡ nuevamente.");
+      }
+
+      const statusResult = await sumsubKycClient.getSumsubStatusAfterSdk();
+      const result = statusResult ?? sdkResult;
+
+      logKycDebug("[QCHANGA:sumsub] final result used for KYC persistence", {
+        hasSdkResult: Boolean(sdkResult),
+        hasStatusResult: Boolean(statusResult),
+        usedBackendStatus: Boolean(statusResult),
+      });
+
+      const interpreted = await persistSumsubResult(result);
+
+      setSuccessMessage(interpreted.message);
+
+      if (interpreted.verificationStatus !== "rejected") {
+        setTimeout(() => {
+          if (navigation.canGoBack()) {
+            navigation.goBack();
+            return;
+          }
+
+          navigation.navigate("WorkerHome");
+        }, 1200);
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "No pudimos completar la verificaciÃ³n. IntentÃ¡ nuevamente.";
+
+      console.log("[QCHANGA:sumsub] start failed", {
+        message,
+      });
+      setSubmitError("No pudimos iniciar la verificaci\u00f3n. Intent\u00e1 nuevamente.");
+      Alert.alert("Verificaci\u00f3n", "No pudimos iniciar la verificaci\u00f3n. Intent\u00e1 nuevamente.");
     } finally {
       setIsStartingSumsub(false);
     }
@@ -273,18 +584,22 @@ export const WorkerVerificationScreen = () => {
       const finalUrl = config.devApiUrl ? `${config.devApiUrl}/sumsub/access-token` : "undefined";
 
       Alert.alert(
-        "Diagnóstico Sumsub",
+        "DiagnÃ³stico Sumsub",
         `URL final: ${finalUrl}\nuid: ${uid}\nEXPO_PUBLIC_SUMSUB_DEV_API_URL: ${config.devApiUrl ?? "undefined"}`,
       );
 
       const { diagnostics } = await sumsubKycClient.createSumsubAccessTokenWithDiagnostics();
 
       Alert.alert("Sumsub", "Token Sumsub generado correctamente");
-      console.log("[QCHANGA:sumsub] token diagnostics", diagnostics);
+      logKycDebug("[QCHANGA:sumsub] token diagnostics", {
+        usedLocalBackend: diagnostics.usedLocalBackend,
+        hasAccessToken: diagnostics.hasAccessToken,
+        httpStatus: diagnostics.httpStatus,
+      });
 
       if (Platform.OS !== "web" && !config.isNativeSdkAvailable) {
         const message =
-          "Sumsub requiere development build/EAS Build. Expo Go solo permite probar generación de token.";
+          "Sumsub requiere una Development Build/EAS Build. Expo Go solo permite probar la generaciÃ³n de token.";
         setSuccessMessage(message);
         Alert.alert("Sumsub SDK", message);
         return;
@@ -292,11 +607,11 @@ export const WorkerVerificationScreen = () => {
 
       setSuccessMessage("Token Sumsub generado correctamente.");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudo iniciar Sumsub.";
+      const message = error instanceof Error ? error.message : "No pudimos iniciar Sumsub.";
 
-      console.log("[QCHANGA:sumsub] start failed", message);
+      logKycDebug("[QCHANGA:sumsub] start failed", message);
       setSubmitError(message);
-      Alert.alert("Error Sumsub", message);
+      Alert.alert("Sumsub", message);
     } finally {
       setIsStartingSumsub(false);
     }
@@ -313,12 +628,17 @@ export const WorkerVerificationScreen = () => {
     } catch (error) {
       const message = error instanceof Error ? error.message : "No se pudo consultar /health.";
 
-      console.log("[QCHANGA:sumsub] health failed", message);
+      logKycDebug("[QCHANGA:sumsub] health failed", message);
       Alert.alert("Error Health Sumsub", message);
     }
   };
 
   const handleSubmit = async () => {
+    if (!SHOW_KYC_DEBUG) {
+      setSubmitError("La verificaciÃƒÂ³n manual solo estÃƒÂ¡ habilitada en DEV/debug. UsÃƒÂ¡ Sumsub.");
+      return;
+    }
+
     const userId = profile?.id ?? firebaseUser?.uid;
 
     if (!userId) {
@@ -327,19 +647,19 @@ export const WorkerVerificationScreen = () => {
     }
 
     if (isPending) {
-      setSubmitError("Ya tenes una verificacion en revision");
+      setSubmitError("Tu verificaciÃ³n ya estÃ¡ en revisiÃ³n.");
       return;
     }
 
     if (isApproved) {
-      setSubmitError("Tu cuenta ya esta verificada");
+      setSubmitError("Tu cuenta ya estÃ¡ verificada.");
       return;
     }
 
     const normalizedDni = normalizeDni(dni);
 
     if (!/^\d{7,8}$/.test(normalizedDni)) {
-      setSubmitError("Ingresá un DNI válido de 7 u 8 números.");
+      setSubmitError("IngresÃ¡ un DNI vÃ¡lido de 7 u 8 nÃºmeros.");
       return;
     }
 
@@ -351,22 +671,22 @@ export const WorkerVerificationScreen = () => {
     const formattedBirthDate = formatBirthDateInput(birthDate);
 
     if (!formattedBirthDate) {
-      setSubmitError("Debes ingresar tu fecha de nacimiento.");
+      setSubmitError("IngresÃ¡ tu fecha de nacimiento.");
       return;
     }
 
     if (!isValidBirthDate(formattedBirthDate)) {
-      setSubmitError("Ingresa la fecha de nacimiento con formato DD/MM/AAAA.");
+      setSubmitError("IngresÃ¡ la fecha de nacimiento con formato DD/MM/AAAA.");
       return;
     }
 
     if (!reviewConsentAccepted) {
-      setSubmitError("Debes aceptar el consentimiento de revision.");
+      setSubmitError("AceptÃ¡ el consentimiento de revisiÃ³n.");
       return;
     }
 
     if (!dniImageUri || !dniBackImageUri || !selfieImageUri) {
-      setSubmitError("Debes subir frente del DNI, dorso del DNI y selfie.");
+      setSubmitError("SubÃ­ el frente del DNI, el dorso del DNI y una selfie.");
       return;
     }
 
@@ -461,13 +781,13 @@ export const WorkerVerificationScreen = () => {
 
       workerVerificationService.invalidate(userId);
       await refreshProfile(userId);
-      setSuccessMessage("La verificacion fue enviada correctamente.");
+      setSuccessMessage("La verificaciÃ³n fue enviada correctamente.");
       setReviewConsentAccepted(false);
       setDniImageUri(null);
       setDniBackImageUri(null);
       setSelfieImageUri(null);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "No se pudo enviar la verificacion.");
+      setSubmitError(error instanceof Error ? error.message : "No pudimos enviar la verificaciÃ³n.");
     } finally {
       setIsSaving(false);
     }
@@ -475,8 +795,8 @@ export const WorkerVerificationScreen = () => {
 
   return (
     <Screen
-      title="Verificacion de identidad"
-      subtitle="Sube frente y dorso de tu DNI y una selfie clara. La revision es manual y segura."
+      title="VerificaciÃ³n de identidad"
+      subtitle="Para proteger a la comunidad, necesitamos validar tu identidad con DNI y selfie."
       contentMaxWidth={700}
       compactMobile
       denseMobile
@@ -487,19 +807,19 @@ export const WorkerVerificationScreen = () => {
             <MaterialCommunityIcons name="shield-account-outline" size={28} color={colors.surface} />
           </View>
           <View style={styles.heroCopy}>
-            <Text style={styles.heroTitle}>Revision manual DNI + selfie</Text>
+            <Text style={styles.heroTitle}>ValidaciÃ³n segura</Text>
             <Text style={styles.heroText}>
-              Tus imagenes se guardan en Cloudinary y solo el equipo administrador puede revisarlas.
+              Sumsub te va a guiar para capturar tu DNI y selfie. No tenÃ©s que subir fotos por separado.
             </Text>
           </View>
         </View>
 
-        {verificationLoading ? <Text style={styles.info}>Cargando estado de verificacion...</Text> : null}
-        {isPending ? <Text style={styles.warning}>Ya tenes una verificacion en revision</Text> : null}
-        {isApproved ? <Text style={styles.success}>Tu cuenta ya esta verificada</Text> : null}
+        {verificationLoading ? <Text style={styles.info}>Cargando estado de verificaciÃ³n...</Text> : null}
+        {isPending ? <Text style={styles.warning}>Tu verificaciÃ³n estÃ¡ en revisiÃ³n.</Text> : null}
+        {isApproved ? <Text style={styles.success}>Tu cuenta ya estÃ¡ verificada.</Text> : null}
         {verification?.status === "rejected" ? (
           <View style={[styles.block, styles.fieldBlock]}>
-            <Text style={styles.warning}>Tu verificacion fue rechazada. Puedes reenviarla.</Text>
+            <Text style={styles.warning}>No pudimos completar la verificaciÃ³n. IntentÃ¡ nuevamente.</Text>
             {verification.rejectionReason ? (
               <Text style={styles.helperText}>Motivo anterior: {verification.rejectionReason}</Text>
             ) : null}
@@ -510,40 +830,57 @@ export const WorkerVerificationScreen = () => {
           <View style={styles.sumsubHeader}>
             <MaterialCommunityIcons name="shield-check-outline" size={22} color={colors.primaryBlue} />
             <View style={styles.sumsubCopy}>
-              <Text style={styles.sumsubTitle}>KYC Nivel 3 con Sumsub Sandbox</Text>
+              <Text style={styles.sumsubTitle}>VerificaciÃ³n con Sumsub</Text>
               <Text style={styles.sumsubText}>
-                Flujo principal preparado para documento, vivacidad avanzada y resultado automatico por webhook.
+                El proceso toma unos minutos y se realiza dentro de la app.
               </Text>
             </View>
           </View>
+          {SHOW_KYC_DEBUG ? (
+            <Button
+              title="Probar token Sumsub"
+              variant="secondary"
+              compact
+              onPress={() => void handleGenerateSumsubTokenDiagnostic()}
+              disabled={!canSubmitVerification || isStartingSumsub}
+            />
+          ) : null}
           <Button
-            title="Probar token Sumsub"
-            variant="secondary"
-            compact
-            onPress={() => void handleGenerateSumsubTokenDiagnostic()}
-            disabled={!canSubmitVerification || isStartingSumsub}
-          />
-          <Button
-            title={isStartingSumsub ? "Iniciando Sumsub..." : "Iniciar verificacion Sumsub"}
-            variant="secondary"
+            title={
+              verificationLoading
+                ? "Cargando..."
+                : isApproved
+                  ? "VerificaciÃ³n aprobada"
+                  : isPending
+                    ? "VerificaciÃ³n en revisiÃ³n"
+                    : isStartingSumsub
+                      ? "Iniciando verificaciÃ³n..."
+                      : submitError
+                        ? "Reintentar verificaciÃ³n"
+                        : "Verificar mi identidad"
+            }
             compact
             onPress={() => void handleStartSumsub()}
             disabled={!canSubmitVerification || isStartingSumsub}
           />
+          {SHOW_KYC_DEBUG ? (
           <Button
-            title="Probar conexión Sumsub local"
+            title="Probar conexiÃ³n Sumsub local"
             variant="secondary"
             compact
             onPress={() => void handleCheckSumsubHealth()}
             disabled={isStartingSumsub}
           />
-          {Platform.OS !== "web" ? (
+          ) : null}
+          {SHOW_KYC_DEBUG && Platform.OS !== "web" ? (
             <Text style={styles.helperText}>
-              En iOS/Android requiere @sumsub/react-native-mobilesdk-module y development build/EAS Build. Expo Go conserva el flujo manual como respaldo.
+              NecesitÃ¡s abrir la app desde una Development Build para iniciar la verificaciÃ³n.
             </Text>
           ) : null}
         </View>
 
+        {SHOW_KYC_DEBUG ? (
+        <>
         <View style={styles.fieldGroup}>
           <View style={[styles.block, styles.fieldBlock]}>
             <Text style={styles.label}>DNI</Text>
@@ -556,7 +893,7 @@ export const WorkerVerificationScreen = () => {
               style={styles.input}
             />
             <Text style={styles.dniNotice}>
-              El número ingresado debe coincidir con el DNI de las fotos. Si no coincide, la verificación será rechazada.
+              El nÃºmero ingresado debe coincidir con el DNI de las fotos. Si no coincide, la verificaciÃ³n serÃ¡ rechazada.
             </Text>
           </View>
 
@@ -591,7 +928,7 @@ export const WorkerVerificationScreen = () => {
 
           <View style={styles.uploadBlock}>
             <Text style={styles.label}>Dorso del DNI</Text>
-            <Text style={styles.helperText}>Inclui todo el documento para validar datos complementarios.</Text>
+            <Text style={styles.helperText}>IncluÃ­ todo el documento para validar datos complementarios.</Text>
             <Button
               title={dniBackImageUri ? "Cambiar dorso del DNI" : "Subir dorso del DNI"}
               variant="secondary"
@@ -607,7 +944,7 @@ export const WorkerVerificationScreen = () => {
             <Text style={styles.label}>Selfie</Text>
             <Text style={styles.helperText}>Rostro de frente, buena luz y sin accesorios que tapen la cara.</Text>
             {Platform.OS === "web" ? (
-              <Text style={styles.helperText}>En PC debes subir una foto desde tu galeria</Text>
+              <Text style={styles.helperText}>En PC debÃ©s subir una foto desde tu galerÃ­a.</Text>
             ) : null}
             <Button
               title={selfieImageUri ? "Cambiar selfie" : "Subir selfie"}
@@ -620,6 +957,8 @@ export const WorkerVerificationScreen = () => {
             {isSaving ? <Text style={styles.progressText}>Subida: {uploadProgress.selfie}%</Text> : null}
           </View>
         </View>
+        </>
+        ) : null}
 
         <View style={styles.securityNotice}>
           <MaterialCommunityIcons name="lock-check-outline" size={20} color={colors.primaryBlue} />
@@ -628,6 +967,8 @@ export const WorkerVerificationScreen = () => {
           </Text>
         </View>
 
+        {SHOW_KYC_DEBUG ? (
+        <>
         <Pressable
           accessibilityRole="checkbox"
           accessibilityState={{ checked: reviewConsentAccepted }}
@@ -643,28 +984,32 @@ export const WorkerVerificationScreen = () => {
             size={20}
             color={reviewConsentAccepted ? colors.success : colors.mutedText}
           />
-          <Text style={styles.consentText}>Acepto enviar mis datos para revision de identidad.</Text>
+          <Text style={styles.consentText}>Acepto enviar mis datos para revisiÃ³n de identidad.</Text>
         </Pressable>
+        </>
+        ) : null}
 
         {submitError ? <Text style={styles.error}>{submitError}</Text> : null}
         {successMessage ? <Text style={styles.success}>{successMessage}</Text> : null}
 
+        {SHOW_KYC_DEBUG ? (
         <Button
           title={
             verificationLoading
               ? "Cargando..."
               : isPending
-                ? "Ya en revision"
+                ? "Ya estÃ¡ en revisiÃ³n"
                 : isApproved
                   ? "Cuenta verificada"
                   : isSaving
                     ? "Enviando..."
-                    : "Enviar verificacion"
+                    : "Enviar verificaciÃ³n"
           }
           compact
           onPress={() => void handleSubmit()}
           disabled={!canSubmitVerification}
         />
+        ) : null}
       </View>
     </Screen>
   );
@@ -884,6 +1229,9 @@ const styles = StyleSheet.create({
     opacity: 0.86,
   },
 });
+
+
+
 
 
 

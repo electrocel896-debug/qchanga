@@ -1,5 +1,6 @@
 import { jobService } from "@/services/jobService";
 import { isJobPaymentDue } from "@/constants/job";
+import { appConfig } from "@/config/env";
 import { Job } from "@/types/entities";
 
 type StartJobPaymentInput = {
@@ -13,7 +14,7 @@ type StartJobPaymentResult = {
   mode: "backend" | "simulated";
 };
 
-const paymentsApiUrl = process.env.EXPO_PUBLIC_PAYMENTS_API_URL;
+const paymentsApiUrl = appConfig.urls.paymentsApiUrl;
 
 const getJobAmount = (job: Job) => job.finalTotal ?? 0;
 
@@ -71,8 +72,10 @@ export const paymentService = {
         checkoutUrl: typeof data.checkoutUrl === "string" ? data.checkoutUrl : data.init_point ?? null,
         mode: "backend",
       };
-    } else {
+    } else if (appConfig.isDevelopment) {
       result = createSimulatedPreference(job);
+    } else {
+      throw new Error("Falta configurar EXPO_PUBLIC_PAYMENTS_API_URL para pagos en produccion.");
     }
 
     if (!result.preferenceId) {
