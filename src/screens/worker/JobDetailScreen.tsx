@@ -181,7 +181,7 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
     }
   };
 
-  const requestApplyConfirmation = () => {
+  const requestApplyConfirmation = async () => {
     if (!profile?.id) {
       setSubmitError("No hay una sesiÃ³n activa.");
       return;
@@ -192,13 +192,36 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
       return;
     }
 
-    if (!canApplyToJobs) {
+    const refreshedProfile = await refreshProfile(profile.id).catch((error) => {
+      console.log("[QCHANGA:workerJobDetail] apply profile refresh failed", {
+        uid: profile.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    const effectiveProfile = refreshedProfile ?? profile;
+    const canApplyNow =
+      appConfig.devBypassVerification ||
+      (effectiveProfile.verificationStatus === "approved" &&
+        effectiveProfile.canWork &&
+        effectiveProfile.isIdentityVerified);
+
+    console.log("[QCHANGA:workerJobDetail] apply validation after profile refresh", {
+      uid: profile.id,
+      verificationStatus: effectiveProfile.verificationStatus ?? null,
+      kycStatus: effectiveProfile.kycStatus ?? null,
+      isIdentityVerified: effectiveProfile.isIdentityVerified,
+      canWork: effectiveProfile.canWork,
+      canApplyNow,
+    });
+
+    if (!canApplyNow) {
       console.log("[QCHANGA:workerJobDetail] apply blocked: profile not approved", {
         uid: profile.id,
-        verificationStatus: profile.verificationStatus ?? null,
-        kycStatus: profile.kycStatus ?? null,
-        isIdentityVerified: profile.isIdentityVerified,
-        canWork: profile.canWork,
+        verificationStatus: effectiveProfile.verificationStatus ?? null,
+        kycStatus: effectiveProfile.kycStatus ?? null,
+        isIdentityVerified: effectiveProfile.isIdentityVerified,
+        canWork: effectiveProfile.canWork,
         required: {
           verificationStatus: "approved",
           isIdentityVerified: true,
@@ -228,13 +251,36 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
       return;
     }
 
-    if (!canApplyToJobs) {
+    const refreshedProfile = await refreshProfile(profile.id).catch((error) => {
+      console.log("[QCHANGA:workerJobDetail] submit profile refresh failed", {
+        uid: profile.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    const effectiveProfile = refreshedProfile ?? profile;
+    const canApplyNow =
+      appConfig.devBypassVerification ||
+      (effectiveProfile.verificationStatus === "approved" &&
+        effectiveProfile.canWork &&
+        effectiveProfile.isIdentityVerified);
+
+    console.log("[QCHANGA:workerJobDetail] submit validation after profile refresh", {
+      uid: profile.id,
+      verificationStatus: effectiveProfile.verificationStatus ?? null,
+      kycStatus: effectiveProfile.kycStatus ?? null,
+      isIdentityVerified: effectiveProfile.isIdentityVerified,
+      canWork: effectiveProfile.canWork,
+      canApplyNow,
+    });
+
+    if (!canApplyNow) {
       console.log("[QCHANGA:workerJobDetail] submit blocked: profile not approved", {
         uid: profile.id,
-        verificationStatus: profile.verificationStatus ?? null,
-        kycStatus: profile.kycStatus ?? null,
-        isIdentityVerified: profile.isIdentityVerified,
-        canWork: profile.canWork,
+        verificationStatus: effectiveProfile.verificationStatus ?? null,
+        kycStatus: effectiveProfile.kycStatus ?? null,
+        isIdentityVerified: effectiveProfile.isIdentityVerified,
+        canWork: effectiveProfile.canWork,
       });
       setVerificationDialogOpen(true);
       return;
@@ -251,10 +297,10 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
     try {
       await applicationService.applyToJob({
         jobId: job.id,
-        workerId: profile.id,
+        workerId: effectiveProfile.id,
       });
 
-      const nextApplication = await applicationService.getByJobAndWorker(job.id, profile.id);
+      const nextApplication = await applicationService.getByJobAndWorker(job.id, effectiveProfile.id);
       setApplication(nextApplication);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "No se pudo enviar la postulacion.");
@@ -420,7 +466,7 @@ export const WorkerJobDetailScreen = ({ route, navigation }: Props) => {
               <Text style={styles.meta}>Enviá tu postulación. Si el solicitante te acepta, se habilita el chat para coordinar.</Text>
               <Button
                 title={isSubmitting ? "Enviando..." : "Enviar postulacion"}
-                onPress={requestApplyConfirmation}
+                onPress={() => void requestApplyConfirmation()}
                 disabled={isSubmitting}
               />
             </Card>

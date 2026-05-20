@@ -61,6 +61,11 @@ export type SumsubTokenDiagnostics = {
   hasAccessToken: boolean;
 };
 
+type JsonParseResult = {
+  payload: unknown;
+  parseError: string | null;
+};
+
 declare global {
   interface Window {
     snsWebSdk?: {
@@ -142,6 +147,37 @@ const maskToken = (value: string | null) => {
   return `${value.slice(0, 6)}...${value.slice(-4)}`;
 };
 
+const getErrorMessage = (value: unknown) => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const candidates = [value.message, value.error, value.description];
+  const match = candidates.find((candidate) => typeof candidate === "string" && candidate.trim().length > 0);
+  return typeof match === "string" ? match : null;
+};
+
+const parseJsonBody = (rawBody: string): JsonParseResult => {
+  if (!rawBody.trim()) {
+    return {
+      payload: null,
+      parseError: null,
+    };
+  }
+
+  try {
+    return {
+      payload: JSON.parse(rawBody),
+      parseError: null,
+    };
+  } catch (error) {
+    return {
+      payload: null,
+      parseError: error instanceof Error ? error.message : String(error),
+    };
+  }
+};
+
 const sanitizeSumsubAccessTokenPayload = (value: unknown) => {
   if (!isRecord(value)) {
     return null;
@@ -168,17 +204,21 @@ const buildKycTokenDebugV3Error = (input: {
   endpoint: string;
   status: number | null;
   detectedFields: string[];
+  responseBody?: string | null;
+  parseError?: string | null;
 }) => {
   const debugDetails = [
     "KYC TOKEN DEBUG V3",
     `status=${input.status ?? "null"}`,
     `detectedFields=${input.detectedFields.length > 0 ? input.detectedFields.join(",") : "none"}`,
     `endpoint=${input.endpoint}`,
-  ].join("\n");
+    input.parseError ? `jsonParseError=${input.parseError}` : null,
+    input.responseBody ? `responseBody=${input.responseBody.slice(0, 900)}` : null,
+  ].filter(Boolean).join("\n");
 
   logSumsubDebug("[QCHANGA:sumsub] access token debug details", debugDetails);
 
-  return "No pudimos iniciar la verificaci\u00f3n. Intent\u00e1 nuevamente.";
+  return debugDetails;
 };
 
 const developmentBuildRequiredMessage =
@@ -261,6 +301,8 @@ export const sumsubKycClient = {
     return {
       apiUrl: publicApiUrl ?? null,
       devApiUrl: devApiUrl ?? null,
+      effectiveApiUrl: restApiUrl ?? null,
+      accessTokenUrl: restApiUrl ? `${restApiUrl}/sumsub/access-token` : null,
       isDev: appConfig.isDevelopment,
       isNativeSdkAvailable: isNativeSumsubSdkAvailable(),
     };
@@ -274,10 +316,15 @@ export const sumsubKycClient = {
 
       const uid = auth.currentUser?.uid ?? null;
       const requestUid = uid ?? (appConfig.isDevelopment ? "dev-local-user" : null);
+      const finalUrl = `${restApiUrl}/sumsub/access-token`;
 
       logSumsubDebug("[QCHANGA:sumsub] using REST KYC backend", {
         backendMode: publicApiUrl ? "public" : "development",
         hasApiUrl: Boolean(restApiUrl),
+        apiUrl: restApiUrl,
+        finalUrl,
+        configuredPublicApiUrl: publicApiUrl ?? null,
+        configuredDevApiUrl: devApiUrl ?? null,
         uid,
         requestUid,
       });
@@ -286,53 +333,95 @@ export const sumsubKycClient = {
         throw new Error("No hay usuario Firebase autenticado para iniciar Sumsub.");
       }
 
-      const idToken = await auth.currentUser?.getIdToken();
+      let idToken: string | undefined;
+      try {
+        idToken = await auth.currentUser?.getIdToken();
+      } catch (error) {
+        logSumsubDebug("[QCHANGA:sumsub] firebase getIdToken failed", {
+          uid: requestUid,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
 
       if (!idToken) {
+        logSumsubDebug("[QCHANGA:sumsub] firebase getIdToken returned null", {
+          uid: requestUid,
+          hasCurrentUser: Boolean(auth.currentUser),
+        });
         throw new Error("No hay sesion Firebase para iniciar Sumsub.");
       }
 
       logSumsubDebug("[QCHANGA:sumsub] firebase id token available", {
         uid: requestUid,
         hasIdToken: Boolean(idToken),
+        idTokenLength: idToken.length,
       });
-
-      const finalUrl = `${restApiUrl}/sumsub/access-token`;
 
       logSumsubDebug("[QCHANGA:sumsub] final access-token endpoint", {
         url: finalUrl,
+        expectedUrl: "https://qchanga.onrender.com/sumsub/access-token",
+        matchesExpectedRenderUrl: finalUrl === "https://qchanga.onrender.com/sumsub/access-token",
       });
 
-      const response = await fetch(finalUrl, {
+      const requestHeaders = {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+      };
+
+      logSumsubDebug("[QCHANGA:sumsub] access-token request", {
+        url: finalUrl,
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ uid: requestUid }),
+        sendsAuthorizationBearer: requestHeaders.Authorization.startsWith("Bearer "),
+        authorizationHeaderLength: requestHeaders.Authorization.length,
+        contentType: requestHeaders["Content-Type"],
+        body: { uid: requestUid },
       });
-      const payload = await response.json().catch(() => null);
+
+      let response: Response;
+      try {
+        response = await fetch(finalUrl, {
+          method: "POST",
+          headers: requestHeaders,
+          body: JSON.stringify({ uid: requestUid }),
+        });
+      } catch (error) {
+        logSumsubDebug("[QCHANGA:sumsub] access-token fetch failed", {
+          url: finalUrl,
+          message: error instanceof Error ? error.message : String(error),
+          name: error instanceof Error ? error.name : null,
+        });
+        throw new Error(
+          `Fetch /sumsub/access-token falló: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
+      const rawBody = await response.text();
+      const { payload, parseError } = parseJsonBody(rawBody);
+      const payloadRecord = isRecord(payload) ? payload : null;
       const tokenResult = getSumsubAccessTokenFromPayload(payload);
 
       logSumsubDebug("[QCHANGA:sumsub] access-token response", {
         url: finalUrl,
         httpStatus: response.status,
         ok: response.ok,
+        responseBody: rawBody,
+        jsonParseError: parseError,
         json: sanitizeSumsubAccessTokenPayload(payload),
-        success: payload && typeof payload.success === "boolean" ? payload.success : null,
+        success: typeof payloadRecord?.success === "boolean" ? payloadRecord.success : null,
         hasAccessToken: Boolean(tokenResult.token),
         accessTokenSource: tokenResult.source,
         detectedTokenFields: tokenResult.detectedFields,
-        userId: payload && typeof payload.userId === "string" ? payload.userId : null,
-        externalUserId: payload && typeof payload.externalUserId === "string" ? payload.externalUserId : null,
-        applicantId: payload && typeof payload.applicantId === "string" ? payload.applicantId : null,
-        levelName: payload && typeof payload.levelName === "string" ? payload.levelName : null,
-        message: payload && typeof payload.message === "string" ? payload.message : null,
+        userId: typeof payloadRecord?.userId === "string" ? payloadRecord.userId : null,
+        externalUserId: typeof payloadRecord?.externalUserId === "string" ? payloadRecord.externalUserId : null,
+        applicantId: typeof payloadRecord?.applicantId === "string" ? payloadRecord.applicantId : null,
+        levelName: typeof payloadRecord?.levelName === "string" ? payloadRecord.levelName : null,
+        message: typeof payloadRecord?.message === "string" ? payloadRecord.message : null,
       });
 
-      const responseUserId = payload && typeof payload.userId === "string" ? payload.userId : null;
+      const responseUserId = typeof payloadRecord?.userId === "string" ? payloadRecord.userId : null;
       const responseExternalUserId =
-        payload && typeof payload.externalUserId === "string" ? payload.externalUserId : null;
+        typeof payloadRecord?.externalUserId === "string" ? payloadRecord.externalUserId : null;
 
       if (
         uid &&
@@ -344,20 +433,25 @@ export const sumsubKycClient = {
       const accessToken = tokenResult.token;
 
       if (!response.ok || !accessToken) {
+        const backendMessage = getErrorMessage(payload);
         logSumsubDebug("[QCHANGA:sumsub] access token missing or backend error", {
           uid: requestUid,
           httpStatus: response.status,
           hasAccessToken: Boolean(accessToken),
           detectedTokenFields: tokenResult.detectedFields,
+          responseBody: rawBody,
+          jsonParseError: parseError,
           responseJson: sanitizeSumsubAccessTokenPayload(payload),
         });
         throw new Error(
-          payload && typeof payload.message === "string"
-            ? payload.message
+          backendMessage
+            ? `HTTP ${response.status}: ${backendMessage}`
             : buildKycTokenDebugV3Error({
                 endpoint: finalUrl,
                 status: response.status,
                 detectedFields: tokenResult.detectedFields,
+                responseBody: rawBody,
+                parseError,
               }),
         );
       }
@@ -369,7 +463,7 @@ export const sumsubKycClient = {
         accessTokenPreview: maskToken(accessToken),
         responseUserId,
         responseExternalUserId,
-        responseApplicantId: payload && typeof payload.applicantId === "string" ? payload.applicantId : null,
+        responseApplicantId: typeof payloadRecord?.applicantId === "string" ? payloadRecord.applicantId : null,
       });
 
       return accessToken;
@@ -424,6 +518,10 @@ export const sumsubKycClient = {
       logSumsubDebug("[QCHANGA:sumsub] using REST KYC backend", {
         backendMode: publicApiUrl ? "public" : "development",
         hasBackendUrl: Boolean(restApiUrl),
+        backendUrl: restApiUrl,
+        accessTokenUrl: `${restApiUrl}/sumsub/access-token`,
+        configuredPublicApiUrl: publicApiUrl ?? null,
+        configuredDevApiUrl: devApiUrl ?? null,
         uid,
       });
     } else {
@@ -449,25 +547,30 @@ export const sumsubKycClient = {
   },
 
   async checkLocalBackendHealth() {
-    if (!devApiUrl) {
+    if (!restApiUrl) {
       throw new Error("EXPO_PUBLIC_SUMSUB_DEV_API_URL está undefined.");
     }
 
-    const finalUrl = `${devApiUrl}/health`;
+    const finalUrl = `${restApiUrl}/health`;
 
     logSumsubDebug("[QCHANGA:sumsub] final health endpoint", {
       hasUrl: Boolean(finalUrl),
+      url: finalUrl,
     });
 
     const response = await fetch(finalUrl);
-    const payload = await response.json().catch(() => null);
+    const rawBody = await response.text();
+    const { payload, parseError } = parseJsonBody(rawBody);
+    const payloadRecord = isRecord(payload) ? payload : null;
 
     logSumsubDebug("[QCHANGA:sumsub] health response", {
       httpStatus: response.status,
-      ok: payload?.ok === true,
+      responseBody: rawBody,
+      jsonParseError: parseError,
+      ok: payloadRecord?.ok === true,
     });
 
-    if (!response.ok || !payload || payload.ok !== true) {
+    if (!response.ok || !payloadRecord || payloadRecord.ok !== true) {
       throw new Error(`Health check fallo. HTTP ${response.status}`);
     }
 
@@ -517,6 +620,12 @@ export const sumsubKycClient = {
       httpStatus: response.status,
       hasPayload: Boolean(payload),
       verificationStatus: payload && typeof payload.verificationStatus === "string" ? payload.verificationStatus : null,
+      kycStatus: payload && typeof payload.kycStatus === "string" ? payload.kycStatus : null,
+      isIdentityVerified: payload && typeof payload.isIdentityVerified === "boolean" ? payload.isIdentityVerified : null,
+      canWork: payload && typeof payload.canWork === "boolean" ? payload.canWork : null,
+      verifiedAt: payload && "verifiedAt" in payload ? payload.verifiedAt : null,
+      approvalDecision: payload && typeof payload === "object" && "approvalDecision" in payload ? payload.approvalDecision : null,
+      payload,
     });
 
     const responseUserId = payload && typeof payload.userId === "string" ? payload.userId : null;

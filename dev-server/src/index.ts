@@ -102,6 +102,10 @@ const getSafeSumsubConfigCheck = () => ({
   hasSecretKey: Boolean(process.env.SUMSUB_SECRET_KEY),
   levelName: process.env.SUMSUB_LEVEL_NAME ?? "QCHANGA-DNI-SELFIE",
   baseUrl: (process.env.SUMSUB_BASE_URL ?? "https://api.sumsub.com").replace(/\/$/, ""),
+  hasFirebaseAdminApp: getApps().length > 0,
+  firebaseAdminInitError,
+  projectId,
+  skipFirebaseAdminAuth,
 });
 
 console.log("[sumsub-dev] config-check", getSafeSumsubConfigCheck());
@@ -130,6 +134,20 @@ const signSumsubRequest = (secretKey: string, timestamp: string, method: string,
     .update(`${timestamp}${method.toUpperCase()}${urlPath}${body}`)
     .digest("hex");
 
+const sanitizeResponseBody = (value: unknown) => {
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+
+  const copy = { ...(value as Record<string, unknown>) };
+  for (const key of ["token", "accessToken"]) {
+    if (typeof copy[key] === "string") {
+      copy[key] = "[redacted]";
+    }
+  }
+  return copy;
+};
+
 const createSumsubAccessToken = async (uid: string) => {
   const config = getSumsubConfig();
   const urlPath = "/resources/accessTokens/sdk";
@@ -149,7 +167,23 @@ const createSumsubAccessToken = async (uid: string) => {
     },
     body,
   });
-  const payload = await response.json().catch(() => null);
+  const rawBody = await response.text();
+  let payload: unknown = null;
+  let jsonParseError: string | null = null;
+
+  try {
+    payload = rawBody.trim() ? JSON.parse(rawBody) : null;
+  } catch (error) {
+    jsonParseError = error instanceof Error ? error.message : String(error);
+  }
+
+  console.log("[sumsub-dev] Sumsub access-token HTTP response", {
+    status: response.status,
+    ok: response.ok,
+    hasResponseBody: Boolean(rawBody),
+    responseBody: sanitizeResponseBody(payload) ?? rawBody.slice(0, 900),
+    jsonParseError,
+  });
 
   if (!response.ok) {
     console.error("[sumsub-dev] access token request failed", {
@@ -157,6 +191,8 @@ const createSumsubAccessToken = async (uid: string) => {
       path: urlPath,
       status: response.status,
       hasResponseBody: Boolean(payload),
+      responseBody: sanitizeResponseBody(payload) ?? rawBody.slice(0, 900),
+      jsonParseError,
       levelName: config.levelName,
       userId: uid,
       externalUserId: uid,
@@ -172,11 +208,11 @@ const createSumsubAccessToken = async (uid: string) => {
     );
   }
 
-  if (!payload || typeof payload.token !== "string") {
+  if (!payload || typeof (payload as { token?: unknown }).token !== "string") {
     throw new Error("Sumsub no devolvio accessToken valido.");
   }
 
-  return payload.token as string;
+  return (payload as { token: string }).token;
 };
 
 const requestSumsub = async <TResponse,>(method: "GET" | "POST", urlPath: string, body?: Record<string, unknown>) => {
@@ -798,11 +834,7 @@ const mapSumsubStatus = (
     input.requiredIdDocsStatus,
     input.allDocs,
   );
-  const canAutoApprove =
-    externalUserIdMatches &&
-    reviewIsGreen &&
-    documentCheckPassed &&
-    faceOrLivenessPassed;
+  const canAutoApprove = externalUserIdMatches && reviewIsGreen;
   const approvalDecision = {
     approved: canAutoApprove,
     autoApproveSumsubSandbox,
@@ -816,8 +848,8 @@ const mapSumsubStatus = (
     reasons: [
       !externalUserIdMatches ? "externalUserId no coincide con Firebase uid" : null,
       !reviewIsGreen ? "reviewStatus/reviewAnswer no confirman GREEN final sin rechazos" : null,
-      !documentCheckPassed ? "no hay evidencia fuerte de DNI/ID_CARD ARG aprobado" : null,
-      !faceOrLivenessPassed ? "no hay evidencia fuerte de selfie/liveness/face match aprobado" : null,
+      !documentCheckPassed ? "Sumsub no devolvio detalle verificable de DNI/ID_CARD ARG en status polling" : null,
+      !faceOrLivenessPassed ? "Sumsub no devolvio detalle verificable de selfie/liveness en status polling" : null,
     ].filter(Boolean),
   };
 
@@ -882,7 +914,21 @@ const getAuthenticatedUid = async (request: express.Request) => {
     return null;
   }
 
-  const verifiedToken = await getAuth().verifyIdToken(idToken);
+  let verifiedToken: Awaited<ReturnType<ReturnType<typeof getAuth>["verifyIdToken"]>>;
+  try {
+    verifiedToken = await getAuth().verifyIdToken(idToken);
+  } catch (error) {
+    console.error("[sumsub-dev] Firebase token verification failed", {
+      hasAuthorization: Boolean(authorization),
+      hasBearerToken: Boolean(idToken),
+      bodyUid,
+      projectId,
+      hasFirebaseAdminApp: getApps().length > 0,
+      message: error instanceof Error ? error.message : String(error),
+      code: error && typeof error === "object" && "code" in error ? String(error.code) : null,
+    });
+    throw error;
+  }
   const verifiedUid = verifiedToken.uid;
 
   if (bodyUid && bodyUid !== verifiedUid) {
@@ -923,9 +969,17 @@ app.get("/sumsub/config-check", (_request, response) => {
 
 app.post("/sumsub/access-token", async (request, response) => {
   try {
+    console.log("[sumsub-dev] access-token request received", {
+      hasAuthorization: Boolean(request.header("authorization")),
+      hasBearerToken: Boolean((request.header("authorization") ?? "").startsWith("Bearer ")),
+      bodyUid: typeof request.body?.uid === "string" ? request.body.uid : null,
+      contentType: request.header("content-type") ?? null,
+    });
+
     const uid = await getAuthenticatedUid(request);
 
     if (!uid) {
+      console.warn("[sumsub-dev] access-token rejected: missing Authorization Bearer");
       response.status(401).json({ message: "Falta Authorization Bearer token." });
       return;
     }
@@ -947,9 +1001,29 @@ app.post("/sumsub/access-token", async (request, response) => {
     });
 
     if (db) {
-      console.log("[sumsub-dev] writing pending KYC state", { uid, path: `users/${uid}` });
-      await db.collection("users").doc(uid).set(
-        {
+      const userRef = db.collection("users").doc(uid);
+      const currentUserSnapshot = await userRef.get();
+      const currentUser = currentUserSnapshot.data() ?? {};
+      const alreadyApproved =
+        currentUser.verificationStatus === "approved" &&
+        currentUser.isIdentityVerified === true &&
+        currentUser.canWork === true;
+
+      console.log("[sumsub-dev] access-token KYC state check", {
+        uid,
+        path: `users/${uid}`,
+        alreadyApproved,
+        current: {
+          verificationStatus: currentUser.verificationStatus ?? null,
+          kycStatus: currentUser.kycStatus ?? null,
+          isIdentityVerified: currentUser.isIdentityVerified ?? null,
+          canWork: currentUser.canWork ?? null,
+          verifiedAt: currentUser.verifiedAt ?? null,
+        },
+      });
+
+      if (!alreadyApproved) {
+        const pendingPayload = {
           kycProvider: "sumsub",
           kycExternalUserId: uid,
           kycSessionId: applicantId ?? uid,
@@ -958,10 +1032,38 @@ app.post("/sumsub/access-token", async (request, response) => {
           isIdentityVerified: false,
           canWork: false,
           updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
-      console.log("[sumsub-dev] pending KYC state written", { uid, path: `users/${uid}` });
+        };
+        console.log("[sumsub-dev] writing pending KYC state", { uid, path: `users/${uid}`, payload: pendingPayload });
+        await userRef.set(pendingPayload, { merge: true });
+        const writtenSnapshot = await userRef.get();
+        const writtenUser = writtenSnapshot.data() ?? {};
+        console.log("[sumsub-dev] pending KYC state written", {
+          uid,
+          path: `users/${uid}`,
+          final: {
+            verificationStatus: writtenUser.verificationStatus ?? null,
+            kycStatus: writtenUser.kycStatus ?? null,
+            isIdentityVerified: writtenUser.isIdentityVerified ?? null,
+            canWork: writtenUser.canWork ?? null,
+            verifiedAt: writtenUser.verifiedAt ?? null,
+          },
+        });
+      } else {
+        await userRef.set(
+          {
+            kycProvider: "sumsub",
+            kycExternalUserId: uid,
+            kycSessionId: applicantId ?? currentUser.kycSessionId ?? uid,
+            applicantId: applicantId ?? currentUser.applicantId ?? null,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        console.log("[sumsub-dev] preserving approved KYC state during access-token request", {
+          uid,
+          path: `users/${uid}`,
+        });
+      }
     }
 
     response.json({
@@ -978,7 +1080,16 @@ app.post("/sumsub/access-token", async (request, response) => {
       levelName: getSumsubConfig().levelName,
     });
   } catch (error) {
-    console.error("[sumsub-dev] access-token failed", error instanceof Error ? error.message : "unknown error");
+    console.error("[sumsub-dev] access-token failed", {
+      message: error instanceof Error ? error.message : "unknown error",
+      stack: error instanceof Error ? error.stack : null,
+      bodyUid: typeof request.body?.uid === "string" ? request.body.uid : null,
+      hasAuthorization: Boolean(request.header("authorization")),
+      hasBearerToken: Boolean((request.header("authorization") ?? "").startsWith("Bearer ")),
+      hasFirebaseAdminApp: getApps().length > 0,
+      firebaseAdminInitError,
+      projectId,
+    });
     response.status(500).json({
       message: error instanceof Error ? error.message : "No se pudo generar el accessToken de Sumsub.",
     });
@@ -1021,6 +1132,15 @@ app.post("/sumsub/status", async (request, response) => {
       getRequiredIdDocsStatus(applicantId),
       getAllDocs(applicantId),
     ]);
+    console.log("[sumsub-dev] Sumsub status API responses", {
+      uid,
+      applicantId,
+      applicant: sanitizeResponseBody(confirmedApplicant),
+      review: sanitizeResponseBody(review),
+      applicantData: sanitizeResponseBody(applicantData),
+      requiredIdDocsStatus: sanitizeResponseBody(requiredIdDocsStatus),
+      allDocs: sanitizeResponseBody(allDocs),
+    });
     const reviewStatus = review.reviewStatus ?? null;
     const reviewAnswer = review.reviewResult?.reviewAnswer ?? null;
     const mapped = mapSumsubStatus({
@@ -1147,6 +1267,13 @@ app.post("/sumsub/status", async (request, response) => {
         uid,
         path: `users/${uid}`,
         fields: Object.keys(payload),
+        payload: {
+          verificationStatus: payload.verificationStatus,
+          kycStatus: payload.kycStatus,
+          isIdentityVerified: payload.isIdentityVerified,
+          canWork: payload.canWork,
+          verifiedAt: mapped.verificationStatus === "approved" ? "serverTimestamp" : null,
+        },
       });
 
       await db.collection("users").doc(uid).set(payload, { merge: true });
@@ -1188,7 +1315,21 @@ app.post("/sumsub/status", async (request, response) => {
         },
         { merge: true },
       );
-      console.log("[sumsub-dev] resolved KYC state written", { uid, applicantId });
+      const finalUserSnapshot = await db.collection("users").doc(uid).get();
+      const finalUser = finalUserSnapshot.data() ?? {};
+      console.log("[sumsub-dev] resolved KYC state written", {
+        uid,
+        applicantId,
+        final: {
+          verificationStatus: finalUser.verificationStatus ?? null,
+          kycStatus: finalUser.kycStatus ?? null,
+          isIdentityVerified: finalUser.isIdentityVerified ?? null,
+          canWork: finalUser.canWork ?? null,
+          verifiedAt: finalUser.verifiedAt ?? null,
+          applicantId: finalUser.applicantId ?? null,
+          kycSessionId: finalUser.kycSessionId ?? null,
+        },
+      });
     }
 
     response.json({

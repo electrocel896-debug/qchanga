@@ -704,6 +704,21 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
   };
   const batch = db.batch();
 
+  logger.info("sumsub webhook writing KYC state", {
+    uid,
+    applicantId,
+    reviewStatus: payload.reviewStatus ?? null,
+    reviewAnswer: payload.reviewResult?.reviewAnswer ?? null,
+    mapped: {
+      verificationStatus: mapped.verificationStatus,
+      kycStatus: mapped.kycStatus,
+      isIdentityVerified: mapped.isIdentityVerified,
+      canWork: mapped.canWork,
+    },
+    userPath: `users/${uid}`,
+    workerVerificationPath: `worker_verifications/${uid}`,
+  });
+
   batch.set(db.collection("users").doc(uid), update, { merge: true });
   if (mapped.verificationStatus === "approved") {
     const publicProfilePhotoPayload = nextProfilePhotoUrl
@@ -735,6 +750,22 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
 
   await batch.commit();
 
+  const finalUserSnapshot = await db.collection("users").doc(uid).get();
+  const finalUser = finalUserSnapshot.data() ?? {};
+  logger.info("sumsub webhook KYC state written", {
+    uid,
+    applicantId,
+    final: {
+      verificationStatus: finalUser.verificationStatus ?? null,
+      kycStatus: finalUser.kycStatus ?? null,
+      isIdentityVerified: finalUser.isIdentityVerified ?? null,
+      canWork: finalUser.canWork ?? null,
+      verifiedAt: finalUser.verifiedAt ?? null,
+      applicantId: finalUser.applicantId ?? null,
+      kycSessionId: finalUser.kycSessionId ?? null,
+    },
+  });
+
   return mapped;
 };
 
@@ -758,8 +789,25 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
     },
   });
 
-  await db.collection("users").doc(uid).set(
-    {
+  const alreadyApproved =
+    profile.verificationStatus === "approved" &&
+    profile.isIdentityVerified === true &&
+    profile.canWork === true;
+
+  logger.info("sumsub callable access-token KYC state check", {
+    uid,
+    alreadyApproved,
+    current: {
+      verificationStatus: profile.verificationStatus ?? null,
+      kycStatus: profile.kycStatus ?? null,
+      isIdentityVerified: profile.isIdentityVerified ?? null,
+      canWork: profile.canWork ?? null,
+      verifiedAt: profile.verifiedAt ?? null,
+    },
+  });
+
+  if (!alreadyApproved) {
+    const pendingPayload = {
       kycProvider: "sumsub",
       kycExternalUserId: uid,
       kycStatus: "pending",
@@ -767,9 +815,31 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
       isIdentityVerified: false,
       canWork: false,
       updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true },
-  );
+    };
+    await db.collection("users").doc(uid).set(pendingPayload, { merge: true });
+    const finalUserSnapshot = await db.collection("users").doc(uid).get();
+    const finalUser = finalUserSnapshot.data() ?? {};
+    logger.info("sumsub callable pending KYC state written", {
+      uid,
+      final: {
+        verificationStatus: finalUser.verificationStatus ?? null,
+        kycStatus: finalUser.kycStatus ?? null,
+        isIdentityVerified: finalUser.isIdentityVerified ?? null,
+        canWork: finalUser.canWork ?? null,
+        verifiedAt: finalUser.verifiedAt ?? null,
+      },
+    });
+  } else {
+    await db.collection("users").doc(uid).set(
+      {
+        kycProvider: "sumsub",
+        kycExternalUserId: uid,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    logger.info("sumsub callable preserved approved KYC state during access-token request", { uid });
+  }
 
   return {
     accessToken: response.token,

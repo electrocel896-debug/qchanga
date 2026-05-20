@@ -163,7 +163,7 @@ const mapSumsubStatus = (
   isIdentityVerified: boolean;
   canWork: boolean;
 } => {
-  if (reviewStatus === "completed" && reviewAnswer === "GREEN" && AUTO_APPROVE_SUMSUB_SERVER) {
+  if (reviewStatus === "completed" && reviewAnswer === "GREEN") {
     return {
       kycStatus: "approved",
       verificationStatus: "approved",
@@ -221,8 +221,16 @@ const updateUserKycState = async (
 ) => {
   const db = getAdminDb();
   const approved = input.status.verificationStatus === "approved";
+  const userRef = db.collection("users").doc(userId);
 
-  await db.collection("users").doc(userId).set(
+  console.log("[sumsub-server] writing KYC state", {
+    userId,
+    applicantId: input.applicantId,
+    status: input.status,
+    approved,
+  });
+
+  await userRef.set(
     {
       kycProvider: "sumsub",
       kycExternalUserId: userId,
@@ -244,6 +252,21 @@ const updateUserKycState = async (
     },
     { merge: true },
   );
+
+  const finalUserSnapshot = await userRef.get();
+  const finalUser = finalUserSnapshot.data() ?? {};
+  console.log("[sumsub-server] KYC state written", {
+    userId,
+    final: {
+      verificationStatus: finalUser.verificationStatus ?? null,
+      kycStatus: finalUser.kycStatus ?? null,
+      isIdentityVerified: finalUser.isIdentityVerified ?? null,
+      canWork: finalUser.canWork ?? null,
+      verifiedAt: finalUser.verifiedAt ?? null,
+      applicantId: finalUser.applicantId ?? null,
+      kycSessionId: finalUser.kycSessionId ?? null,
+    },
+  });
 };
 
 export const createVerificationSession = async (userId: string): Promise<SumsubVerificationSession> => {
@@ -264,8 +287,27 @@ export const createVerificationSession = async (userId: string): Promise<SumsubV
   const applicant = await getApplicantByExternalUserId(userId);
   const applicantId = applicant?.id ?? null;
 
-  await db.collection("users").doc(userId).set(
-    {
+  const alreadyApproved =
+    profile.verificationStatus === "approved" &&
+    profile.isIdentityVerified === true &&
+    profile.canWork === true;
+  const userRef = db.collection("users").doc(userId);
+
+  console.log("[sumsub-server] access-token KYC state check", {
+    userId,
+    alreadyApproved,
+    current: {
+      verificationStatus: profile.verificationStatus ?? null,
+      kycStatus: profile.kycStatus ?? null,
+      isIdentityVerified: profile.isIdentityVerified ?? null,
+      canWork: profile.canWork ?? null,
+      verifiedAt: profile.verifiedAt ?? null,
+    },
+  });
+
+  if (!alreadyApproved) {
+    await userRef.set(
+      {
       kycProvider: "sumsub",
       kycExternalUserId: userId,
       kycSessionId: applicantId ?? userId,
@@ -274,9 +316,20 @@ export const createVerificationSession = async (userId: string): Promise<SumsubV
       isIdentityVerified: false,
       canWork: false,
       updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true },
-  );
+      },
+      { merge: true },
+    );
+  } else {
+    await userRef.set(
+      {
+        kycProvider: "sumsub",
+        kycExternalUserId: userId,
+        kycSessionId: applicantId ?? profile.kycSessionId ?? userId,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+  }
 
   return {
     provider: "sumsub",

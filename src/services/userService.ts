@@ -772,7 +772,18 @@ export const userService = {
         return null;
       }
 
-      return mapUserProfile(snapshot.data(), snapshot.id);
+      const profile = mapUserProfile(snapshot.data(), snapshot.id);
+
+      console.log("[QCHANGA:userService] getProfile:verification-state", {
+        userId,
+        verificationStatus: profile.verificationStatus ?? null,
+        kycStatus: profile.kycStatus ?? null,
+        isIdentityVerified: profile.isIdentityVerified,
+        canWork: profile.canWork,
+        verifiedAt: profile.verifiedAt ?? null,
+      });
+
+      return profile;
     } catch (error) {
       debugError("userService", "getProfile:failed", error, { userId });
       throw error;

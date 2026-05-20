@@ -213,19 +213,42 @@ export const OpenJobsList = () => {
     }, [loadJobs, profile?.id]),
   );
 
-  const requestApplyConfirmation = (job: Job) => {
+  const requestApplyConfirmation = async (job: Job) => {
     if (!profile?.id) {
       setError("No hay una sesiÃ³n activa.");
       return;
     }
 
-    if (!canApplyToJobs) {
+    const refreshedProfile = await refreshProfile(profile.id).catch((error) => {
+      console.log("[QCHANGA:workerHome] apply profile refresh failed", {
+        uid: profile.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    const effectiveProfile = refreshedProfile ?? profile;
+    const canApplyNow =
+      appConfig.devBypassVerification ||
+      (effectiveProfile.verificationStatus === "approved" &&
+        effectiveProfile.canWork &&
+        effectiveProfile.isIdentityVerified);
+
+    console.log("[QCHANGA:workerHome] apply validation after profile refresh", {
+      uid: profile.id,
+      verificationStatus: effectiveProfile.verificationStatus ?? null,
+      kycStatus: effectiveProfile.kycStatus ?? null,
+      isIdentityVerified: effectiveProfile.isIdentityVerified,
+      canWork: effectiveProfile.canWork,
+      canApplyNow,
+    });
+
+    if (!canApplyNow) {
       console.log("[QCHANGA:workerHome] apply blocked: profile not approved", {
         uid: profile.id,
-        verificationStatus: profile.verificationStatus ?? null,
-        kycStatus: profile.kycStatus ?? null,
-        isIdentityVerified: profile.isIdentityVerified,
-        canWork: profile.canWork,
+        verificationStatus: effectiveProfile.verificationStatus ?? null,
+        kycStatus: effectiveProfile.kycStatus ?? null,
+        isIdentityVerified: effectiveProfile.isIdentityVerified,
+        canWork: effectiveProfile.canWork,
         required: {
           verificationStatus: "approved",
           isIdentityVerified: true,
@@ -251,13 +274,36 @@ export const OpenJobsList = () => {
       return;
     }
 
-    if (!canApplyToJobs) {
+    const refreshedProfile = await refreshProfile(profile.id).catch((error) => {
+      console.log("[QCHANGA:workerHome] execute apply profile refresh failed", {
+        uid: profile.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    const effectiveProfile = refreshedProfile ?? profile;
+    const canApplyNow =
+      appConfig.devBypassVerification ||
+      (effectiveProfile.verificationStatus === "approved" &&
+        effectiveProfile.canWork &&
+        effectiveProfile.isIdentityVerified);
+
+    console.log("[QCHANGA:workerHome] execute apply validation after profile refresh", {
+      uid: profile.id,
+      verificationStatus: effectiveProfile.verificationStatus ?? null,
+      kycStatus: effectiveProfile.kycStatus ?? null,
+      isIdentityVerified: effectiveProfile.isIdentityVerified,
+      canWork: effectiveProfile.canWork,
+      canApplyNow,
+    });
+
+    if (!canApplyNow) {
       console.log("[QCHANGA:workerHome] execute apply blocked: profile not approved", {
         uid: profile.id,
-        verificationStatus: profile.verificationStatus ?? null,
-        kycStatus: profile.kycStatus ?? null,
-        isIdentityVerified: profile.isIdentityVerified,
-        canWork: profile.canWork,
+        verificationStatus: effectiveProfile.verificationStatus ?? null,
+        kycStatus: effectiveProfile.kycStatus ?? null,
+        isIdentityVerified: effectiveProfile.isIdentityVerified,
+        canWork: effectiveProfile.canWork,
       });
       setVerificationDialogOpen(true);
       return;
@@ -276,15 +322,15 @@ export const OpenJobsList = () => {
     try {
       await applicationService.applyToJob({
         jobId: job.id,
-        workerId: profile.id,
+        workerId: effectiveProfile.id,
       });
 
       setApplicationsByJobId((current) => ({
         ...current,
         [job.id]: {
-          id: applicationService.getApplicationId(job.id, profile.id),
+          id: applicationService.getApplicationId(job.id, effectiveProfile.id),
           jobId: job.id,
-          workerId: profile.id,
+          workerId: effectiveProfile.id,
           message: "",
           proposedRate: null,
           status: "pending",
@@ -310,9 +356,9 @@ export const OpenJobsList = () => {
         setApplicationsByJobId((current) => ({
           ...current,
           [job.id]: {
-            id: applicationService.getApplicationId(job.id, profile.id),
+            id: applicationService.getApplicationId(job.id, effectiveProfile.id),
             jobId: job.id,
-            workerId: profile.id,
+            workerId: effectiveProfile.id,
             message: "",
             proposedRate: null,
             status: "pending",
@@ -510,7 +556,7 @@ export const OpenJobsList = () => {
                   return;
                 }
 
-                requestApplyConfirmation(job);
+                void requestApplyConfirmation(job);
               }}
               disabled={
                 submittingJobId === job.id ||
