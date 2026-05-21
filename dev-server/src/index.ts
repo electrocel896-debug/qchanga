@@ -834,6 +834,11 @@ const mapSumsubStatus = (
     input.requiredIdDocsStatus,
     input.allDocs,
   );
+  const hasReviewProgress =
+    typeof reviewStatus === "string" &&
+    reviewStatus.trim().length > 0 &&
+    reviewStatus !== "init" &&
+    (reviewStatus === "completed" || detectedDocuments.length > 0 || faceOrLivenessPassed);
   const canAutoApprove = externalUserIdMatches && reviewIsGreen;
   const approvalDecision = {
     approved: canAutoApprove,
@@ -845,6 +850,7 @@ const mapSumsubStatus = (
     detectedDocuments,
     documentCheckPassed,
     faceOrLivenessPassed,
+    hasReviewProgress,
     reasons: [
       !externalUserIdMatches ? "externalUserId no coincide con Firebase uid" : null,
       !reviewIsGreen ? "reviewStatus/reviewAnswer no confirman GREEN final sin rechazos" : null,
@@ -874,7 +880,7 @@ const mapSumsubStatus = (
   }
 
   return {
-    kycStatus: reviewStatus === "init" ? "pending" : "in_review",
+    kycStatus: hasReviewProgress ? "in_review" : "pending",
     verificationStatus: "pending",
     isIdentityVerified: false,
     canWork: false,
@@ -1293,28 +1299,43 @@ app.post("/sumsub/status", async (request, response) => {
             };
         await db.collection("publicProfiles").doc(uid).set(publicProfilePhotoPayload, { merge: true });
       }
-      await db.collection("worker_verifications").doc(uid).set(
-        {
+      const shouldWriteWorkerVerification =
+        mapped.verificationStatus === "approved" ||
+        mapped.verificationStatus === "rejected" ||
+        mapped.approvalDecision.hasReviewProgress === true;
+
+      if (shouldWriteWorkerVerification) {
+        await db.collection("worker_verifications").doc(uid).set(
+          {
+            uid,
+            userId: uid,
+            externalUserId: uid,
+            provider: "sumsub",
+            kycProvider: "sumsub",
+            kycExternalUserId: uid,
+            approvedByBackend: mapped.approvalDecision.approved,
+            approvalDecision: mapped.approvalDecision,
+            status: mapped.verificationStatus,
+            verificationStatus: mapped.verificationStatus,
+            kycStatus: mapped.kycStatus,
+            rejectionReason,
+            applicantId,
+            reviewStatus,
+            reviewAnswer,
+            updatedAt: FieldValue.serverTimestamp(),
+            createdAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } else {
+        console.log("[sumsub-dev] worker_verifications write skipped: Sumsub has no real review progress", {
           uid,
-          userId: uid,
-          externalUserId: uid,
-          provider: "sumsub",
-          kycProvider: "sumsub",
-          kycExternalUserId: uid,
-          approvedByBackend: mapped.approvalDecision.approved,
-          approvalDecision: mapped.approvalDecision,
-          status: mapped.verificationStatus,
-          verificationStatus: mapped.verificationStatus,
-          kycStatus: mapped.kycStatus,
-          rejectionReason,
           applicantId,
           reviewStatus,
           reviewAnswer,
-          updatedAt: FieldValue.serverTimestamp(),
-          createdAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
+          approvalDecision: mapped.approvalDecision,
+        });
+      }
       const finalUserSnapshot = await db.collection("users").doc(uid).get();
       const finalUser = finalUserSnapshot.data() ?? {};
       console.log("[sumsub-dev] resolved KYC state written", {
