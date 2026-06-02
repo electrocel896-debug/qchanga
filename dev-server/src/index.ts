@@ -491,6 +491,79 @@ const getNestedReviewAnswer = (record: Record<string, unknown>) => {
 const getRejectLabels = (reviewResult?: SumsubReviewStatusResponse["reviewResult"]) =>
   Array.isArray(reviewResult?.rejectLabels) ? reviewResult.rejectLabels : [];
 
+const ADULT_REJECTION_REASON = "Debes ser mayor de 18 años para verificar tu cuenta.";
+const DUPLICATE_DNI_REJECTION_REASON = "Ya existe una cuenta registrada con este DNI.";
+
+const normalizeDni = (value: unknown) => (typeof value === "string" ? value.replace(/\D/g, "") : "");
+
+const normalizeBirthDate = (value: unknown) => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const trimmed = value.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+
+  const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slashMatch) {
+    return `${slashMatch[1].padStart(2, "0")}/${slashMatch[2].padStart(2, "0")}/${slashMatch[3]}`;
+  }
+
+  return null;
+};
+
+const getAgeFromBirthDate = (birthDate: string | null) => {
+  if (!birthDate) {
+    return null;
+  }
+
+  const match = birthDate.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!match) {
+    return null;
+  }
+
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+
+  const today = new Date();
+  let age = today.getFullYear() - year;
+  const currentMonth = today.getMonth() + 1;
+  const currentDay = today.getDate();
+
+  if (currentMonth < month || (currentMonth === month && currentDay < day)) {
+    age -= 1;
+  }
+
+  return age >= 0 && age < 130 ? age : null;
+};
+
+const getBirthDateFromSumsubData = (...sources: unknown[]) => {
+  const birthDateKeys = new Set(["dob", "dateOfBirth", "birthDate", "birthDateFromDocument"]);
+
+  for (const record of sources.flatMap(collectRecords)) {
+    for (const [key, value] of Object.entries(record)) {
+      if (birthDateKeys.has(key) || key.toLowerCase().includes("birthdate")) {
+        const birthDate = normalizeBirthDate(value);
+
+        if (birthDate) {
+          return birthDate;
+        }
+      }
+    }
+  }
+
+  return null;
+};
+
 const getResourceImageId = (item: SumsubImageResource | null | undefined) =>
   typeof item?.id === "string" && item.id.trim()
     ? item.id.trim()
@@ -730,6 +803,8 @@ const syncVerifiedSelfieFromSumsub = async (uid: string, options: { forceDev?: b
     verificationStatus: "approved",
     isIdentityVerified: true,
     canWork: user.role === "worker" ? true : user.canWork === true,
+    isAdult: true,
+    approvedByBackend: true,
     verifiedSelfieUrl,
     profilePhotoUrl: verifiedSelfieUrl,
     profilePhotoURL: verifiedSelfieUrl,
@@ -812,6 +887,25 @@ const hasApprovedFaceOrLivenessCheck = (...sources: unknown[]) =>
     return looksLikeFaceCheck && (answer === "GREEN" || status === "COMPLETED");
   });
 
+type SumsubApprovalDecision = {
+  approved: boolean;
+  autoApproveSumsubSandbox: boolean;
+  externalUserIdMatches: boolean;
+  reviewStatus: string | null;
+  reviewAnswer: string | null;
+  rejectLabels: string[];
+  detectedDocuments: ReturnType<typeof getDetectedDocuments>;
+  documentCheckPassed: boolean;
+  faceOrLivenessPassed: boolean;
+  hasReviewProgress: boolean;
+  reasons: string[];
+  adult?: boolean | null;
+  age?: number | null;
+  birthDate?: string | null;
+  duplicateDni?: boolean;
+  dniNormalized?: string | null;
+};
+
 const mapSumsubStatus = (
   input: {
     uid: string;
@@ -840,7 +934,7 @@ const mapSumsubStatus = (
     reviewStatus !== "init" &&
     (reviewStatus === "completed" || detectedDocuments.length > 0 || faceOrLivenessPassed);
   const canAutoApprove = externalUserIdMatches && reviewIsGreen;
-  const approvalDecision = {
+  const approvalDecision: SumsubApprovalDecision = {
     approved: canAutoApprove,
     autoApproveSumsubSandbox,
     externalUserIdMatches,
@@ -856,7 +950,7 @@ const mapSumsubStatus = (
       !reviewIsGreen ? "reviewStatus/reviewAnswer no confirman GREEN final sin rechazos" : null,
       !documentCheckPassed ? "Sumsub no devolvio detalle verificable de DNI/ID_CARD ARG en status polling" : null,
       !faceOrLivenessPassed ? "Sumsub no devolvio detalle verificable de selfie/liveness en status polling" : null,
-    ].filter(Boolean),
+    ].filter((reason): reason is string => Boolean(reason)),
   };
 
   if (canAutoApprove) {
@@ -1149,7 +1243,7 @@ app.post("/sumsub/status", async (request, response) => {
     });
     const reviewStatus = review.reviewStatus ?? null;
     const reviewAnswer = review.reviewResult?.reviewAnswer ?? null;
-    const mapped = mapSumsubStatus({
+    let mapped = mapSumsubStatus({
       uid,
       applicant: confirmedApplicant,
       review,
@@ -1157,7 +1251,118 @@ app.post("/sumsub/status", async (request, response) => {
       requiredIdDocsStatus,
       allDocs,
     });
-    const rejectionReason = getRejectionReason(review.reviewResult);
+    let rejectionReason = getRejectionReason(review.reviewResult);
+
+    if (db) {
+      const currentUserSnapshot = await db.collection("users").doc(uid).get();
+      const currentUser = currentUserSnapshot.data() ?? {};
+      const profileBirthDate = normalizeBirthDate(currentUser.birthDate);
+      const sumsubBirthDate = getBirthDateFromSumsubData(applicantData, requiredIdDocsStatus, allDocs);
+      const birthDate = profileBirthDate ?? sumsubBirthDate;
+      const age =
+        typeof currentUser.age === "number" && currentUser.age >= 0 && currentUser.age < 130
+          ? currentUser.age
+          : getAgeFromBirthDate(birthDate);
+      const currentDniNormalized =
+        normalizeDni(currentUser.dniNormalized) || normalizeDni(currentUser.dni);
+      let hasDuplicateDni = false;
+
+      if (currentDniNormalized) {
+        const dniIndexSnapshot = await db.collection("dniIndex").doc(currentDniNormalized).get();
+        const indexedUserId = dniIndexSnapshot.exists ? dniIndexSnapshot.data()?.userId : null;
+        const duplicateUsersSnapshot = await db
+          .collection("users")
+          .where("dniNormalized", "==", currentDniNormalized)
+          .get();
+        hasDuplicateDni =
+          Boolean(indexedUserId && indexedUserId !== uid) ||
+          duplicateUsersSnapshot.docs.some((snapshot) => {
+            const data = snapshot.data();
+
+            return (
+              snapshot.id !== uid &&
+              data.accountStatus !== "deleted" &&
+              data.accountStatus !== "deactivated"
+            );
+          });
+      }
+
+      if (mapped.verificationStatus === "approved" && age !== null && age < 18) {
+        mapped = {
+          kycStatus: "rejected",
+          verificationStatus: "rejected",
+          isIdentityVerified: false,
+          canWork: false,
+          approvalDecision: {
+            ...mapped.approvalDecision,
+            approved: false,
+            adult: false,
+            age,
+            birthDate,
+            reasons: [...mapped.approvalDecision.reasons, "applicant-under-18"],
+          },
+        };
+        rejectionReason = ADULT_REJECTION_REASON;
+      } else if (mapped.verificationStatus === "approved" && hasDuplicateDni) {
+        mapped = {
+          kycStatus: "rejected",
+          verificationStatus: "rejected",
+          isIdentityVerified: false,
+          canWork: false,
+          approvalDecision: {
+            ...mapped.approvalDecision,
+            approved: false,
+            duplicateDni: true,
+            dniNormalized: currentDniNormalized,
+            reasons: [...mapped.approvalDecision.reasons, "duplicate-dni"],
+          },
+        };
+        rejectionReason = DUPLICATE_DNI_REJECTION_REASON;
+      } else if (mapped.verificationStatus === "approved" && age === null) {
+        mapped = {
+          kycStatus: "in_review",
+          verificationStatus: "pending",
+          isIdentityVerified: false,
+          canWork: false,
+          approvalDecision: {
+            ...mapped.approvalDecision,
+            approved: false,
+            adult: null,
+            age: null,
+            birthDate,
+            reasons: [...mapped.approvalDecision.reasons, "adult-age-not-confirmed"],
+          },
+        };
+        rejectionReason = null;
+      } else if (mapped.verificationStatus === "approved") {
+        mapped = {
+          ...mapped,
+          approvalDecision: {
+            ...mapped.approvalDecision,
+            approved: true,
+            adult: true,
+            age,
+            birthDate,
+            duplicateDni: false,
+            dniNormalized: currentDniNormalized || null,
+            reasons: [...mapped.approvalDecision.reasons, "provider-green-and-adult"],
+          },
+        };
+      }
+    } else if (mapped.verificationStatus === "approved") {
+      mapped = {
+        kycStatus: "in_review",
+        verificationStatus: "pending",
+        isIdentityVerified: false,
+        canWork: false,
+        approvalDecision: {
+          ...mapped.approvalDecision,
+          approved: false,
+          reasons: [...mapped.approvalDecision.reasons, "firestore-unavailable-for-safety-checks"],
+        },
+      };
+    }
+
     const selfieMetadata = mapped.verificationStatus === "approved" ? await getApplicantImageMetadata(applicantId) : null;
     const approvedSelfieResource = getApprovedSelfieResource(selfieMetadata);
     const approvedSelfieImageId = getResourceImageId(approvedSelfieResource);
@@ -1241,6 +1446,8 @@ app.post("/sumsub/status", async (request, response) => {
         verificationStatus: mapped.verificationStatus,
         isIdentityVerified: mapped.isIdentityVerified,
         canWork: mapped.canWork,
+        isAdult: mapped.verificationStatus === "approved",
+        approvedByBackend: mapped.approvalDecision.approved,
         rejectionReason,
         verifiedSelfieUrl: nextProfilePhotoUrl || null,
         profilePhotoUrl:
@@ -1318,6 +1525,9 @@ app.post("/sumsub/status", async (request, response) => {
             status: mapped.verificationStatus,
             verificationStatus: mapped.verificationStatus,
             kycStatus: mapped.kycStatus,
+            isIdentityVerified: mapped.isIdentityVerified,
+            canWork: mapped.canWork,
+            isAdult: mapped.verificationStatus === "approved",
             rejectionReason,
             applicantId,
             reviewStatus,
@@ -1362,7 +1572,9 @@ app.post("/sumsub/status", async (request, response) => {
       reviewStatus,
       reviewAnswer,
       rejectionReason,
+      message: rejectionReason,
       ...mapped,
+      isAdult: mapped.verificationStatus === "approved",
       approvedByBackend: mapped.approvalDecision.approved,
       approvalDecision: mapped.approvalDecision,
     });
