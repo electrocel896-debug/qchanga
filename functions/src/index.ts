@@ -200,7 +200,8 @@ const getApplicantById = (applicantId: string) =>
     `/resources/applicants/${encodeURIComponent(applicantId)}/one`,
   );
 
-const isSumsubNotFound = (error: unknown) => error instanceof SumsubApiError && error.status === 404;
+const isSumsubNotFound = (error: unknown) =>
+  error instanceof SumsubApiError && (error.status === 404 || error.status === 400);
 
 const ensureSumsubApplicant = async (
   uid: string,
