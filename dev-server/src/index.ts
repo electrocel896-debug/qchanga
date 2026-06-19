@@ -239,10 +239,12 @@ const requestSumsub = async <TResponse,>(method: "GET" | "POST", urlPath: string
       status: response.status,
       hasResponseBody: Boolean(payload),
     });
-    throw new Error(
+    throw new SumsubApiError(
       payload && typeof payload === "object" && "description" in payload
         ? String((payload as { description?: unknown }).description)
         : "Sumsub rechazo la solicitud.",
+      response.status,
+      payload,
     );
   }
 
@@ -375,6 +377,17 @@ type SumsubApplicantResponse = {
   externalUserId?: string;
 };
 
+class SumsubApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly payload: unknown,
+  ) {
+    super(message);
+    this.name = "SumsubApiError";
+  }
+}
+
 type SumsubApplicantDataResponse = Record<string, unknown>;
 type SumsubRequiredIdDocsStatusResponse = Record<string, unknown>;
 type SumsubAllDocsResponse = unknown;
@@ -419,6 +432,92 @@ const getApplicantByExternalUserId = async (uid: string) =>
     "GET",
     `/resources/applicants/-;externalUserId=${encodeURIComponent(uid)}/one`,
   ).catch(() => null);
+
+const getApplicantById = async (applicantId: string) =>
+  requestSumsub<SumsubApplicantResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/one`,
+  );
+
+const isSumsubNotFound = (error: unknown) => error instanceof SumsubApiError && error.status === 404;
+
+const ensureSumsubApplicant = async (
+  uid: string,
+  profile: Record<string, any>,
+): Promise<{ applicant: SumsubApplicantResponse; recreated: boolean }> => {
+  const storedApplicantId = [profile.sumsubApplicantId, profile.applicantId, profile.kycSessionId].find(
+    (value) => typeof value === "string" && value.trim() && value !== uid,
+  ) as string | undefined;
+
+  console.log("[sumsub-dev] applicant resolution started", {
+    uid,
+    sumsubApplicantId: storedApplicantId ?? null,
+    firestoreSumsubApplicantId: profile.sumsubApplicantId ?? null,
+  });
+
+  if (storedApplicantId) {
+    try {
+      const applicant = await getApplicantById(storedApplicantId);
+      console.log("[sumsub-dev] stored applicant lookup response", {
+        uid,
+        sumsubApplicantId: storedApplicantId,
+        sumsubResponse: applicant,
+      });
+      if (applicant?.id) return { applicant, recreated: false };
+    } catch (error) {
+      console.warn("[sumsub-dev] stored applicant lookup failed", {
+        uid,
+        sumsubApplicantId: storedApplicantId,
+        status: error instanceof SumsubApiError ? error.status : null,
+        sumsubResponse: error instanceof SumsubApiError ? error.payload : null,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      if (!isSumsubNotFound(error)) throw error;
+    }
+  }
+
+  let applicant: SumsubApplicantResponse | null = null;
+  try {
+    applicant = await requestSumsub<SumsubApplicantResponse>(
+      "GET",
+      `/resources/applicants/-;externalUserId=${encodeURIComponent(uid)}/one`,
+    );
+    console.log("[sumsub-dev] externalUserId applicant lookup response", {
+      uid,
+      sumsubApplicantId: storedApplicantId ?? null,
+      sumsubResponse: applicant,
+    });
+  } catch (error) {
+    console.warn("[sumsub-dev] externalUserId applicant lookup failed", {
+      uid,
+      sumsubApplicantId: storedApplicantId ?? null,
+      status: error instanceof SumsubApiError ? error.status : null,
+      sumsubResponse: error instanceof SumsubApiError ? error.payload : null,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    if (!isSumsubNotFound(error)) throw error;
+  }
+
+  if (applicant?.id) return { applicant, recreated: false };
+
+  const createdApplicant = await requestSumsub<SumsubApplicantResponse>(
+    "POST",
+    `/resources/applicants?levelName=${encodeURIComponent(getSumsubConfig().levelName)}`,
+    {
+      externalUserId: uid,
+      email: typeof profile.email === "string" ? profile.email : undefined,
+      phone: typeof profile.phone === "string" ? profile.phone : undefined,
+    },
+  );
+  console.log("[sumsub-dev] applicant recreated", {
+    uid,
+    previousSumsubApplicantId: storedApplicantId ?? null,
+    sumsubApplicantId: createdApplicant?.id ?? null,
+    sumsubResponse: createdApplicant,
+  });
+  if (!createdApplicant?.id) throw new Error("Sumsub no devolvio un applicantId al recrear el applicant.");
+  return { applicant: createdApplicant, recreated: true };
+};
 
 const getApplicantReviewStatus = async (applicantId: string) =>
   requestSumsub<SumsubReviewStatusResponse>(
@@ -1084,13 +1183,32 @@ app.post("/sumsub/access-token", async (request, response) => {
       return;
     }
 
-    console.log("[sumsub-dev] creating Sumsub token with externalUserId", {
+    const userRef = db?.collection("users").doc(uid) ?? null;
+    const currentUserSnapshot = userRef ? await userRef.get() : null;
+    const currentUser = currentUserSnapshot?.data() ?? {};
+    const { applicant, recreated } = await ensureSumsubApplicant(uid, currentUser);
+    const applicantId = applicant.id as string;
+
+    if (userRef) {
+      await userRef.set(
+        {
+          sumsubApplicantId: applicantId,
+          applicantId,
+          kycSessionId: applicantId,
+          kycExternalUserId: uid,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    console.log("[sumsub-dev] creating Sumsub token with resolved applicant", {
       uid,
       externalUserId: uid,
+      sumsubApplicantId: applicantId,
+      recreatedApplicant: recreated,
     });
     const accessToken = await createSumsubAccessToken(uid);
-    const applicant = await getApplicantByExternalUserId(uid);
-    const applicantId = applicant?.id ?? null;
 
     console.log("[sumsub-dev] Sumsub token created", {
       uid,
@@ -1102,8 +1220,6 @@ app.post("/sumsub/access-token", async (request, response) => {
 
     if (db) {
       const userRef = db.collection("users").doc(uid);
-      const currentUserSnapshot = await userRef.get();
-      const currentUser = currentUserSnapshot.data() ?? {};
       const alreadyApproved =
         currentUser.verificationStatus === "approved" &&
         currentUser.isIdentityVerified === true &&
@@ -1127,6 +1243,8 @@ app.post("/sumsub/access-token", async (request, response) => {
           kycProvider: "sumsub",
           kycExternalUserId: uid,
           kycSessionId: applicantId ?? uid,
+          applicantId,
+          sumsubApplicantId: applicantId,
           kycStatus: "pending",
           verificationStatus: "pending",
           isIdentityVerified: false,
@@ -1155,6 +1273,7 @@ app.post("/sumsub/access-token", async (request, response) => {
             kycExternalUserId: uid,
             kycSessionId: applicantId ?? currentUser.kycSessionId ?? uid,
             applicantId: applicantId ?? currentUser.applicantId ?? null,
+            sumsubApplicantId: applicantId,
             updatedAt: FieldValue.serverTimestamp(),
           },
           { merge: true },
@@ -1177,6 +1296,8 @@ app.post("/sumsub/access-token", async (request, response) => {
       userId: uid,
       externalUserId: uid,
       applicantId,
+      sumsubApplicantId: applicantId,
+      recreatedApplicant: recreated,
       levelName: getSumsubConfig().levelName,
     });
   } catch (error) {

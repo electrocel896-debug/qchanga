@@ -25,6 +25,17 @@ type SumsubApplicantResponse = {
   externalUserId?: string;
 };
 
+class SumsubApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly payload: unknown,
+  ) {
+    super(message);
+    this.name = "SumsubApiError";
+  }
+}
+
 type SumsubWebhookPayload = {
   applicantId?: string;
   externalUserId?: string;
@@ -41,6 +52,9 @@ type SumsubWebhookPayload = {
   };
   [key: string]: unknown;
 };
+
+const ADULT_REJECTION_REASON = "Debes ser mayor de 18 años para verificar tu cuenta.";
+const DUPLICATE_DNI_REJECTION_REASON = "Ya existe una cuenta registrada con este DNI.";
 
 type SumsubImageMetadataResponse = {
   items?: SumsubImageResource[];
@@ -122,8 +136,14 @@ const requestSumsub = async <TResponse>(
   const payload = await response.json().catch(() => null);
 
   if (!response.ok) {
-    logger.error("sumsub request failed", { path, status: response.status });
-    throw new HttpsError("internal", "Sumsub rechazo la solicitud.");
+    logger.error("sumsub request failed", { path, status: response.status, sumsubResponse: payload });
+    throw new SumsubApiError(
+      payload && typeof payload === "object" && "description" in payload
+        ? String((payload as { description?: unknown }).description)
+        : "Sumsub rechazo la solicitud.",
+      response.status,
+      payload,
+    );
   }
 
   return payload as TResponse;
@@ -173,6 +193,93 @@ const getApplicantByExternalUserId = async (uid: string) =>
     });
     return null;
   });
+
+const getApplicantById = (applicantId: string) =>
+  requestSumsub<SumsubApplicantResponse>(
+    "GET",
+    `/resources/applicants/${encodeURIComponent(applicantId)}/one`,
+  );
+
+const isSumsubNotFound = (error: unknown) => error instanceof SumsubApiError && error.status === 404;
+
+const ensureSumsubApplicant = async (
+  uid: string,
+  profile: Record<string, any>,
+): Promise<{ applicant: SumsubApplicantResponse; recreated: boolean }> => {
+  const storedApplicantId = [profile.sumsubApplicantId, profile.applicantId, profile.kycSessionId].find(
+    (value) => typeof value === "string" && value.trim() && value !== uid,
+  ) as string | undefined;
+
+  logger.info("sumsub applicant resolution started", {
+    uid,
+    sumsubApplicantId: storedApplicantId ?? null,
+    firestoreSumsubApplicantId: profile.sumsubApplicantId ?? null,
+  });
+
+  if (storedApplicantId) {
+    try {
+      const applicant = await getApplicantById(storedApplicantId);
+      logger.info("sumsub stored applicant lookup response", {
+        uid,
+        sumsubApplicantId: storedApplicantId,
+        sumsubResponse: applicant,
+      });
+      if (applicant?.id) return { applicant, recreated: false };
+    } catch (error) {
+      logger.warn("sumsub stored applicant lookup failed", {
+        uid,
+        sumsubApplicantId: storedApplicantId,
+        status: error instanceof SumsubApiError ? error.status : null,
+        sumsubResponse: error instanceof SumsubApiError ? error.payload : null,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      if (!isSumsubNotFound(error)) throw error;
+    }
+  }
+
+  let applicant: SumsubApplicantResponse | null = null;
+  try {
+    applicant = await requestSumsub<SumsubApplicantResponse>(
+      "GET",
+      `/resources/applicants/-;externalUserId=${encodeURIComponent(uid)}/one`,
+    );
+    logger.info("sumsub externalUserId applicant lookup response", {
+      uid,
+      sumsubApplicantId: storedApplicantId ?? null,
+      sumsubResponse: applicant,
+    });
+  } catch (error) {
+    logger.warn("sumsub externalUserId applicant lookup failed", {
+      uid,
+      sumsubApplicantId: storedApplicantId ?? null,
+      status: error instanceof SumsubApiError ? error.status : null,
+      sumsubResponse: error instanceof SumsubApiError ? error.payload : null,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    if (!isSumsubNotFound(error)) throw error;
+  }
+
+  if (applicant?.id) return { applicant, recreated: false };
+
+  const env = getEnv();
+  const createdApplicant = await requestSumsub<SumsubApplicantResponse>(
+    "POST",
+    `/resources/applicants?levelName=${encodeURIComponent(env.levelName)}`,
+    {
+      externalUserId: uid,
+      email: typeof profile.email === "string" ? profile.email : undefined,
+      phone: typeof profile.phone === "string" ? profile.phone : undefined,
+    },
+  );
+  logger.info("sumsub applicant recreated", {
+    uid,
+    previousSumsubApplicantId: storedApplicantId ?? null,
+    sumsubApplicantId: createdApplicant?.id ?? null,
+    sumsubResponse: createdApplicant,
+  });
+  if (!createdApplicant?.id) throw new HttpsError("internal", "Sumsub no devolvio un applicantId valido.");
+  return { applicant: createdApplicant, recreated: true };
+};
 
 const uploadVerifiedSelfieToCloudinary = async (
   uid: string,
@@ -328,6 +435,181 @@ const mapSumsubStatus = (payload: SumsubWebhookPayload) => {
   };
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+const collectRecords = (value: unknown): Record<string, unknown>[] => {
+  if (Array.isArray(value)) {
+    return value.flatMap(collectRecords);
+  }
+
+  if (!isRecord(value)) {
+    return [];
+  }
+
+  return [value, ...Object.values(value).flatMap(collectRecords)];
+};
+
+const normalizeBirthDate = (value: unknown) => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const trimmed = value.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+
+  const dayFirstMatch = trimmed.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+  if (dayFirstMatch) {
+    return `${dayFirstMatch[3]}-${dayFirstMatch[2]}-${dayFirstMatch[1]}`;
+  }
+
+  return null;
+};
+
+const calculateAge = (birthDate: string, now = new Date()) => {
+  const [year, month, day] = birthDate.split("-").map(Number);
+
+  if (!year || !month || !day) {
+    return null;
+  }
+
+  let age = now.getUTCFullYear() - year;
+  const currentMonth = now.getUTCMonth() + 1;
+  const currentDay = now.getUTCDate();
+
+  if (currentMonth < month || (currentMonth === month && currentDay < day)) {
+    age -= 1;
+  }
+
+  return age >= 0 && age < 130 ? age : null;
+};
+
+const getBirthDateFromPayload = (payload: SumsubWebhookPayload) => {
+  const birthDateKeys = new Set(["birthDate", "dateOfBirth", "dob", "birthday"]);
+
+  for (const record of collectRecords(payload)) {
+    for (const [key, value] of Object.entries(record)) {
+      if (birthDateKeys.has(key) || key.toLowerCase().includes("birthdate")) {
+        const birthDate = normalizeBirthDate(value);
+
+        if (birthDate) {
+          return birthDate;
+        }
+      }
+    }
+  }
+
+  return null;
+};
+
+type SecureSumsubStatus = {
+  kycStatus: KycStatus;
+  verificationStatus: "pending" | "approved" | "rejected";
+  isIdentityVerified: boolean;
+  canWork: boolean;
+  isAdult: boolean;
+  rejectionReason: string | null;
+  approvalDecision: Record<string, unknown>;
+};
+
+const mapSecureSumsubStatus = (
+  payload: SumsubWebhookPayload,
+  ageCheck: { birthDate: string | null; age: number | null },
+): SecureSumsubStatus => {
+  const reviewAnswer = payload.reviewResult?.reviewAnswer;
+  const isAdult = ageCheck.age !== null ? ageCheck.age >= 18 : false;
+
+  if (ageCheck.age !== null && ageCheck.age < 18) {
+    return {
+      kycStatus: "rejected" as KycStatus,
+      verificationStatus: "rejected" as const,
+      isIdentityVerified: false,
+      canWork: false,
+      isAdult: false,
+      rejectionReason: ADULT_REJECTION_REASON,
+      approvalDecision: {
+        approved: false,
+        requiresManualReview: false,
+        level3Ready: false,
+        reasons: ["applicant-under-18"],
+      },
+    };
+  }
+
+  if (payload.reviewStatus === "completed" && reviewAnswer === "RED") {
+    const legacy = mapSumsubStatus(payload);
+
+    return {
+      ...legacy,
+      isAdult,
+      approvalDecision: {
+        approved: false,
+        requiresManualReview: false,
+        level3Ready: false,
+        providerReviewStatus: payload.reviewStatus ?? null,
+        providerReviewAnswer: reviewAnswer ?? null,
+        reasons: ["provider-rejected"],
+      },
+    };
+  }
+
+  if (payload.reviewStatus === "completed" && reviewAnswer === "GREEN") {
+    if (!isAdult) {
+      return {
+        kycStatus: "pending" as KycStatus,
+        verificationStatus: "pending" as const,
+        isIdentityVerified: false,
+        canWork: false,
+        isAdult: false,
+        rejectionReason: null,
+        approvalDecision: {
+          approved: false,
+          requiresManualReview: true,
+          level3Ready: false,
+          providerReviewStatus: payload.reviewStatus ?? null,
+          providerReviewAnswer: reviewAnswer ?? null,
+          reasons: ["adult-age-not-confirmed"],
+        },
+      };
+    }
+
+    return {
+      kycStatus: "approved" as KycStatus,
+      verificationStatus: "approved" as const,
+      isIdentityVerified: true,
+      canWork: true,
+      isAdult: true,
+      rejectionReason: null,
+      approvalDecision: {
+        approved: true,
+        requiresManualReview: false,
+        level3Ready: false,
+        providerReviewStatus: payload.reviewStatus ?? null,
+        providerReviewAnswer: reviewAnswer ?? null,
+        reasons: ["provider-green-and-adult"],
+      },
+    };
+  }
+
+  const legacy = mapSumsubStatus(payload);
+
+  return {
+    ...legacy,
+    isAdult,
+    approvalDecision: {
+      approved: false,
+      requiresManualReview: false,
+      level3Ready: false,
+      providerReviewStatus: payload.reviewStatus ?? null,
+      providerReviewAnswer: reviewAnswer ?? null,
+      reasons: ["provider-review-not-final"],
+    },
+  };
+};
+
 const getApplicantImageMetadata = async (applicantId: string) =>
   requestSumsub<SumsubImageMetadataResponse>(
     "GET",
@@ -462,6 +744,7 @@ const syncVerifiedSelfieFromSumsub = async (uid: string) => {
     user.role !== "worker" ||
     user.verificationStatus !== "approved" ||
     user.isIdentityVerified !== true ||
+    user.isAdult !== true ||
     user.kycProvider !== "sumsub"
   ) {
     throw new HttpsError("failed-precondition", "La cuenta no tiene KYC Sumsub aprobado.");
@@ -596,11 +879,67 @@ const savePayloadSummary = async (uid: string, payload: SumsubWebhookPayload) =>
 };
 
 const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) => {
-  const mapped = mapSumsubStatus(payload);
+  const currentUserSnapshot = await db.collection("users").doc(uid).get();
+  const currentUser = currentUserSnapshot.data() ?? {};
+  const payloadBirthDate = getBirthDateFromPayload(payload);
+  const profileBirthDate =
+    typeof currentUser.birthDate === "string" ? normalizeBirthDate(currentUser.birthDate) : null;
+  const birthDate = payloadBirthDate ?? profileBirthDate;
+  const age = birthDate ? calculateAge(birthDate) : null;
+  let mapped = mapSecureSumsubStatus(payload, { birthDate, age });
   const payloadInfo = await savePayloadSummary(uid, payload);
   const reviewedAt = FieldValue.serverTimestamp();
-  const verifiedAt = mapped.verificationStatus === "approved" ? FieldValue.serverTimestamp() : null;
   const applicantId = payload.applicantId ?? payload.inspectionId ?? uid;
+  const currentDniNormalized =
+    typeof currentUser.dniNormalized === "string" && currentUser.dniNormalized.trim()
+      ? currentUser.dniNormalized.trim()
+      : typeof currentUser.dni === "string"
+        ? currentUser.dni.replace(/\D/g, "")
+        : "";
+  let shouldWriteDniIndex = Boolean(currentDniNormalized);
+
+  if (currentDniNormalized) {
+    const dniIndexSnapshot = await db.collection("dniIndex").doc(currentDniNormalized).get();
+    const indexedUserId = dniIndexSnapshot.exists ? dniIndexSnapshot.data()?.userId : null;
+    const duplicateUsersSnapshot = await db
+      .collection("users")
+      .where("dniNormalized", "==", currentDniNormalized)
+      .get();
+    const hasDuplicateActiveUser = duplicateUsersSnapshot.docs.some((snapshot) => {
+      const data = snapshot.data();
+
+      return (
+        snapshot.id !== uid &&
+        data.accountStatus !== "deleted" &&
+        data.accountStatus !== "deactivated"
+      );
+    });
+
+    if ((indexedUserId && indexedUserId !== uid) || hasDuplicateActiveUser) {
+      shouldWriteDniIndex = false;
+      logger.warn("sumsub approval rejected because DNI is already associated to another account", {
+        uid,
+        dniNormalized: currentDniNormalized,
+        indexedUserId: indexedUserId ?? null,
+        duplicateUsers: duplicateUsersSnapshot.docs.map((snapshot) => snapshot.id).filter((id) => id !== uid),
+      });
+      mapped = {
+        kycStatus: "rejected",
+        verificationStatus: "rejected",
+        isIdentityVerified: false,
+        canWork: false,
+        isAdult: false,
+        rejectionReason: DUPLICATE_DNI_REJECTION_REASON,
+        approvalDecision: {
+          approved: false,
+          requiresManualReview: false,
+          level3Ready: false,
+          reasons: ["duplicate-dni"],
+        },
+      };
+    }
+  }
+  const verifiedAt = mapped.verificationStatus === "approved" ? FieldValue.serverTimestamp() : null;
   const selfieMetadata =
     mapped.verificationStatus === "approved" && applicantId ? await getApplicantImageMetadata(applicantId) : null;
   const approvedSelfieResource = getApprovedSelfieResource(selfieMetadata);
@@ -632,8 +971,6 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
       });
     }
   }
-  const currentUserSnapshot = await db.collection("users").doc(uid).get();
-  const currentUser = currentUserSnapshot.data() ?? {};
   const existingVerifiedSelfieUrl =
     typeof currentUser.verifiedSelfieUrl === "string" && currentUser.verifiedSelfieUrl.trim()
       ? currentUser.verifiedSelfieUrl.trim()
@@ -671,6 +1008,9 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
     applicantId,
     isIdentityVerified: mapped.isIdentityVerified,
     canWork: mapped.canWork,
+    isAdult: mapped.isAdult,
+    age,
+    birthDate: birthDate ?? (typeof currentUser.birthDate === "string" ? currentUser.birthDate : ""),
     reviewedAt,
     verifiedAt,
     verifiedSelfieUrl: nextProfilePhotoUrl || null,
@@ -695,6 +1035,7 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
         }
       : null,
     rejectionReason: mapped.rejectionReason,
+    approvalDecision: mapped.approvalDecision,
     lastKycPayloadSummary: payloadInfo.summary,
     externalVerificationPayload: {
       provider: "sumsub",
@@ -720,6 +1061,19 @@ const updateKycDocuments = async (uid: string, payload: SumsubWebhookPayload) =>
   });
 
   batch.set(db.collection("users").doc(uid), update, { merge: true });
+  if (currentDniNormalized && shouldWriteDniIndex) {
+    batch.set(
+      db.collection("dniIndex").doc(currentDniNormalized),
+      {
+        dni: typeof currentUser.dni === "string" ? currentUser.dni : currentDniNormalized,
+        dniNormalized: currentDniNormalized,
+        userId: uid,
+        email: typeof currentUser.email === "string" ? currentUser.email.toLowerCase() : "",
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+  }
   if (mapped.verificationStatus === "approved") {
     const publicProfilePhotoPayload = nextProfilePhotoUrl
       ? {
@@ -779,6 +1133,23 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
   const env = getEnv();
   const profileSnapshot = await db.collection("users").doc(uid).get();
   const profile = profileSnapshot.data() ?? {};
+  const { applicant, recreated } = await ensureSumsubApplicant(uid, profile);
+  const applicantId = applicant.id as string;
+  await db.collection("users").doc(uid).set(
+    {
+      sumsubApplicantId: applicantId,
+      applicantId,
+      kycSessionId: applicantId,
+      kycExternalUserId: uid,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  );
+  logger.info("sumsub callable requesting SDK token", {
+    uid,
+    sumsubApplicantId: applicantId,
+    recreatedApplicant: recreated,
+  });
   const response = await requestSumsub<SumsubAccessTokenResponse>("POST", "/resources/accessTokens/sdk", {
     userId: uid,
     levelName: env.levelName,
@@ -788,10 +1159,19 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
       phone: typeof profile.phone === "string" ? profile.phone : undefined,
     },
   });
+  logger.info("sumsub callable SDK token response", {
+    uid,
+    sumsubApplicantId: applicantId,
+    sumsubResponse: {
+      ...response,
+      token: response.token ? "[redacted]" : null,
+    },
+  });
 
   const alreadyApproved =
     profile.verificationStatus === "approved" &&
     profile.isIdentityVerified === true &&
+    profile.isAdult === true &&
     profile.canWork === true;
 
   logger.info("sumsub callable access-token KYC state check", {
@@ -810,10 +1190,14 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
     const pendingPayload = {
       kycProvider: "sumsub",
       kycExternalUserId: uid,
+      kycSessionId: applicantId,
+      applicantId,
+      sumsubApplicantId: applicantId,
       kycStatus: "pending",
       verificationStatus: "pending",
       isIdentityVerified: false,
       canWork: false,
+      isAdult: false,
       updatedAt: FieldValue.serverTimestamp(),
     };
     await db.collection("users").doc(uid).set(pendingPayload, { merge: true });
@@ -834,6 +1218,9 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
       {
         kycProvider: "sumsub",
         kycExternalUserId: uid,
+        kycSessionId: applicantId,
+        applicantId,
+        sumsubApplicantId: applicantId,
         updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
@@ -845,6 +1232,9 @@ export const createSumsubAccessToken = onCall({ region: "us-central1" }, async (
     accessToken: response.token,
     userId: uid,
     externalUserId: uid,
+    applicantId,
+    sumsubApplicantId: applicantId,
+    recreatedApplicant: recreated,
   };
 });
 
